@@ -15,10 +15,12 @@ CREATE TABLE IF NOT EXISTS hosts (
     ssh_port            INTEGER      NOT NULL DEFAULT 22,
     operating_system    VARCHAR(255),
     os_release          VARCHAR(255),
-    subnet_mask         INTEGER      CHECK (subnet_mask BETWEEN 0 AND 32)   -- CIDR prefix length (e.g. 24)
+    subnet_mask         INTEGER      CHECK (subnet_mask BETWEEN 0 AND 32),  -- CIDR prefix length (e.g. 24)
+    ssh_username        VARCHAR(32)  -- set by `cli grant`; the server's key logs in as this user. No password is stored.
 );
 
 ALTER TABLE hosts ADD COLUMN IF NOT EXISTS operating_system VARCHAR(255);
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS ssh_username VARCHAR(32);
 
 CREATE TABLE IF NOT EXISTS scripts (
     script_id      INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
