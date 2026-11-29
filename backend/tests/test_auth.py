@@ -49,13 +49,13 @@ def client():
 
     return TestClient(app)
 
-def add_host(conn, *, active: bool = True) -> int:
+def add_host(conn, name: str = "web01", ip: str = "10.0.0.5", *, active: bool = True) -> int:
     host_id = conn.execute(
         """
         INSERT INTO hosts (host_name, host_ip, is_active)
-        VALUES ('web01', '10.0.0.5', %s) RETURNING host_id
+        VALUES (%s, %s, %s) RETURNING host_id
         """,
-        (active,),
+        (name, ip, active),
     ).fetchone()["host_id"]
     conn.commit()
     return host_id
@@ -175,7 +175,7 @@ def test_revoke_token_only_affects_that_token(db):
 @pytest.mark.db
 def test_revoke_host_tokens_revokes_all_of_a_hosts_tokens(db):
     host_id = add_host(db)
-    other_host = add_host(db)
+    other_host = add_host(db, "web02", "10.0.0.6")
     a, b = issue_token(db, host_id), issue_token(db, host_id)
     other = issue_token(db, other_host)
 
@@ -219,7 +219,7 @@ def test_bad_token_returns_401_identical_to_missing(db, client):
 @pytest.mark.db
 def test_revoked_expired_and_inactive_are_indistinguishable_401s(db, client):
     host_id = add_host(db)
-    inactive_host = add_host(db, active=False)
+    inactive_host = add_host(db, "web02", "10.0.0.6", active=False)
     revoked = issue_token(db, host_id)
     expired = issue_token(
         db, host_id, expires_at=datetime.now(timezone.utc) - timedelta(minutes=1)
