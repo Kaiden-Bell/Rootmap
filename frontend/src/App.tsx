@@ -6,7 +6,12 @@ type Host = {
   id: number;
   hostname: string;
   ip: string;
-  os: string;
+  operating_system: string;
+  os_release: string;
+  subnet_mask: number | null;
+  collection_interval: number;
+  is_active: boolean;
+  ssh_port: number;
 };
 
 //result of checking a users login
@@ -21,8 +26,8 @@ type Screen = "login" | "change-password" | "dashboard";
 //dashboard section selected in the sidebar
 type Page = "dashboard" | "hosts";
 
-//json request sent to the backend
-async function apiRequest<T>(
+// Export function for testing
+export async function apiRequest<T>(
   path: string,
   options: { method?: string; body?: object } = {},
 ): Promise<T> {
@@ -54,6 +59,10 @@ function App() {
 
     apiRequest<Host[]>("/hosts").then(setHosts);
   }, [screen]);
+
+  async function handleRefreshHosts() {
+    setHosts(await apiRequest<Host[]>("/hosts"));
+  }
 
   // Check the login and show next screen
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
@@ -96,6 +105,7 @@ function App() {
     setScreen("dashboard");
   }
 
+  /*
   // Save host and add to the table
   async function handleAddHost(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -114,10 +124,13 @@ function App() {
     setHosts((currentHosts) => [createdHost, ...currentHosts]);
     formElement.reset();
   }
+  */
 
   if (screen === "login") {
+    // key: make React build fresh inputs for each screen instead of reusing the
+    // username input as the "New password" input (which kept the typed username)
     return (
-      <main className="auth-page">
+      <main key="login" className="auth-page">
         <h1>RootMap</h1>
         <section className="panel auth-panel">
           <h2>Sign in</h2>
@@ -139,7 +152,7 @@ function App() {
 
   if (screen === "change-password") {
     return (
-      <main className="auth-page">
+      <main key="change-password" className="auth-page">
         <h1>RootMap</h1>
         <section className="panel auth-panel">
           <h2>Change your password</h2>
@@ -197,6 +210,7 @@ function App() {
         ) : (
           <>
             <h1>Hosts</h1>
+            {/*
             <section className="panel">
               <h2>Add host</h2>
               <form className="host-form" onSubmit={handleAddHost}>
@@ -215,7 +229,11 @@ function App() {
                 <button type="submit">Add host</button>
               </form>
             </section>
+            */}
             <h2>Host table</h2>
+            <button type="button" onClick={handleRefreshHosts}>
+              Refresh
+            </button>
             <HostTable hosts={hosts} />
           </>
         )}
@@ -225,23 +243,35 @@ function App() {
 }
 
 // Display saved hosts in a table
-function HostTable({ hosts }: { hosts: Host[] }) {
+export function HostTable({ hosts }: { hosts: Host[] }) {
   return (
     <div className="panel table-panel">
       <table>
         <thead>
           <tr>
+            <th>Host ID</th>
             <th>Hostname</th>
             <th>IP address</th>
             <th>Operating system</th>
+            <th>OS release</th>
+            <th>Subnet mask</th>
+            <th>Collection interval (s)</th>
+            <th>Active</th>
+            <th>SSH port</th>
           </tr>
         </thead>
         <tbody>
           {hosts.map((host) => (
             <tr key={host.id}>
+              <td>{host.id}</td>
               <td>{host.hostname}</td>
               <td>{host.ip}</td>
-              <td>{host.os}</td>
+              <td>{host.operating_system}</td>
+              <td>{host.os_release}</td>
+              <td>{host.subnet_mask ?? ""}</td>
+              <td>{host.collection_interval}</td>
+              <td>{host.is_active ? "Yes" : "No"}</td>
+              <td>{host.ssh_port}</td>
             </tr>
           ))}
         </tbody>

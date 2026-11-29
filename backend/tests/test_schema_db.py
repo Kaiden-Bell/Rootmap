@@ -1,6 +1,6 @@
 """Run schema.sql against a real Postgres and check it behaves as intended.
 
-Skipped unless TEST_DATABASE_URL is set (see conftest.py).
+Skipped unless DATABASE_URL is set (see conftest.py).
 """
 
 import datetime as dt
@@ -11,12 +11,11 @@ from tests.test_schema_file import EXPECTED_TABLES
 
 pytestmark = pytest.mark.db
 
-# helpers 
-
+# Helpers (Inserts data into tables, then returns the row's PK)
 def add_host(conn, name="web01", ip="10.0.0.1"):
     return conn.execute(
-        "INSERT INTO hosts (host_ip, host_name, collection_interval)"
-        " VALUES (%s, %s, 300) RETURNING host_id",
+        "INSERT INTO hosts (host_ip, host_name, operating_system, os_release, subnet_mask)"
+        " VALUES (%s, %s, 'Ubuntu', '22.04.3 LTS (Jammy Jellyfish)', 24) RETURNING host_id",
         (ip, name),
     ).fetchone()["host_id"]
 
@@ -50,7 +49,7 @@ def add_script(conn, name="ports.sh"):
 def count(conn, table):
     return conn.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"]
 
-# schema creation tests
+# Schema tests (Checks schema.sql created the right tables)
 def test_all_tables_created(db):
     rows = db.execute(
         "SELECT table_name FROM information_schema.tables"
@@ -58,13 +57,11 @@ def test_all_tables_created(db):
     ).fetchall()
     assert {r["table_name"] for r in rows} == EXPECTED_TABLES
 
-
 def test_init_db_can_run_twice(db):
     init_db()
     assert count(db, "hosts") == 0
 
-# testing constraints, defaults, cascading deletes, etc.
-
+# Assess behavior of schema.sql (inserts, defaults, constraints, etc.)
 def test_rows_come_back_as_dicts(db):
     add_host(db, name="web01")
     row = db.execute("SELECT host_name FROM hosts").fetchone()
@@ -75,6 +72,28 @@ def test_host_defaults(db):
     host = db.execute("SELECT * FROM hosts WHERE host_id = %s", (host_id,)).fetchone()
     assert host["is_active"] is True
     assert host["ssh_port"] == 22
+    assert host["collection_interval"] == 300
+
+def test_host_stores_system_collector_fields(db):
+    host_id = add_host(db, name="hatchery", ip="192.168.220.76")
+    host = db.execute("SELECT * FROM hosts WHERE host_id = %s", (host_id,)).fetchone()
+    assert host["host_name"] == "hatchery"
+    assert host["host_ip"] == "192.168.220.76"
+    assert host["operating_system"] == "Ubuntu"
+    assert host["os_release"] == "22.04.3 LTS (Jammy Jellyfish)"
+    assert host["subnet_mask"] == 24
+
+def test_subnet_mask_is_optional_but_must_be_a_valid_prefix_length(db):
+    db.execute(
+        "INSERT INTO hosts (host_ip, host_name, operating_system, os_release)"
+        " VALUES ('10.0.0.9', 'nomask', 'Ubuntu', '22.04')"
+    )
+    assert db.execute("SELECT subnet_mask FROM hosts").fetchone() == {"subnet_mask": None}
+    with pytest.raises(psycopg.errors.CheckViolation):
+        db.execute(
+            "INSERT INTO hosts (host_ip, host_name, operating_system, os_release, subnet_mask)"
+            " VALUES ('10.0.0.10', 'bad', 'Ubuntu', '22.04', 200)"
+        )
 
 def test_host_ssh_username_starts_empty(db):
     """Filled in by `cli grant`; a new host has none, and there is no password column."""
@@ -111,7 +130,10 @@ def test_optional_columns_accept_null(db):
 
 def test_required_columns_reject_null(db):
     with pytest.raises(psycopg.errors.NotNullViolation):
-        db.execute("INSERT INTO hosts (host_ip, collection_interval) VALUES ('1.1.1.1', 60)")
+        db.execute(
+            "INSERT INTO hosts (host_ip, operating_system, os_release)"
+            " VALUES ('1.1.1.1', 'Ubuntu', '22.04')"
+        )
 
 def test_username_must_be_unique(db):
     db.execute("INSERT INTO roles (role_name, permissions) VALUES ('admin', '*')")
@@ -188,9 +210,7 @@ def test_cannot_delete_script_that_a_scan_used(db):
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         db.execute("DELETE FROM scripts WHERE script_id = %s", (script_id,))
 
-
-# testing connection behaviors
-
+# Test connection context behavior (commits on success, rolls back on error)
 def test_with_block_rolls_back_on_error(db):
 
     with pytest.raises(RuntimeError):

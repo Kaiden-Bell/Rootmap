@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
 export default defineConfig({
@@ -6,9 +6,14 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": {
-        target: "http://localhost:8000",
+        target: "http://localhost:2005",
         changeOrigin: true,
       },
     },
+  },
+  test: {
+    environment: "jsdom",
+    unstubGlobals: true,
+    restoreMocks: true,
   },
 });
