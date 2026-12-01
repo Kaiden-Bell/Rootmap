@@ -36,6 +36,14 @@ uv run python -m src.auth.cli revoke --host-id 1
   It's generated on the first `grant`, and one key serves all hosts. Don't commit it.
 - The client must run as the same account (or root) to read `/etc/rootmap/token`.
 
+## Dashboard changes that revoke tokens
+
+- **Deactivating** a host revokes all its tokens. Reactivating does not bring
+  them back: run `rotate` to issue a new one (no password needed).
+- **Changing a host's IP** revokes its tokens and clears its SSH user, since
+  both belonged to the old machine. Run `ssh-keyscan` and `grant` for the new
+  address. Editing only the hostname or OS fields keeps the token.
+
 ## Host requirements
 
 - SSH reachable on `hosts.ssh_port`, with password login enabled for registration.
