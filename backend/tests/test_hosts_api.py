@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from main import app
+from src.auth import authenticate, issue_token
 
 pytestmark = pytest.mark.db
 
@@ -155,3 +156,74 @@ def test_deactivated_host_can_be_reactivated(db):
 
     assert response.status_code == 200
     assert response.json()["is_active"] is True
+
+
+def _edit_body(hostname="web01", ip="10.0.0.1"):
+    return {
+        "hostname": hostname,
+        "ip": ip,
+        "operating_system": "Ubuntu",
+        "os_release": "24.04",
+    }
+
+
+def test_deactivating_host_revokes_its_tokens(db):
+    host_id = add_host(db)
+    token = issue_token(db, host_id)
+    db.commit()
+
+    with TestClient(app) as client:
+        client.patch(f"/api/hosts/{host_id}/status", json={"is_active": False})
+        client.patch(f"/api/hosts/{host_id}/status", json={"is_active": True})
+
+    # Reactivating must not bring the old token back.
+    assert authenticate(db, token) is None
+    assert db.execute(
+        "SELECT bool_and(is_revoked) AS all_revoked FROM host_tokens WHERE host_id = %s",
+        (host_id,),
+    ).fetchone()["all_revoked"] is True
+
+
+def test_changing_host_ip_revokes_tokens_and_clears_ssh_user(db):
+    host_id = add_host(db)
+    db.execute("UPDATE hosts SET ssh_username = 'admin' WHERE host_id = %s", (host_id,))
+    token = issue_token(db, host_id)
+    db.commit()
+
+    with TestClient(app) as client:
+        response = client.put(f"/api/hosts/{host_id}", json=_edit_body(ip="10.0.0.9"))
+
+    assert response.status_code == 200
+    assert authenticate(db, token) is None
+    assert db.execute(
+        "SELECT ssh_username FROM hosts WHERE host_id = %s", (host_id,)
+    ).fetchone()["ssh_username"] is None
+
+
+def test_editing_host_without_ip_change_keeps_token(db):
+    host_id = add_host(db)
+    db.execute("UPDATE hosts SET ssh_username = 'admin' WHERE host_id = %s", (host_id,))
+    token = issue_token(db, host_id)
+    db.commit()
+
+    with TestClient(app) as client:
+        response = client.put(f"/api/hosts/{host_id}", json=_edit_body(hostname="web02"))
+
+    assert response.status_code == 200
+    assert authenticate(db, token) is not None
+    assert db.execute(
+        "SELECT ssh_username FROM hosts WHERE host_id = %s", (host_id,)
+    ).fetchone()["ssh_username"] == "admin"
+
+
+def test_failed_ip_change_keeps_token(db):
+    host_id = add_host(db)
+    add_host(db, name="db01", ip="10.0.0.2")
+    token = issue_token(db, host_id)
+    db.commit()
+
+    with TestClient(app) as client:
+        response = client.put(f"/api/hosts/{host_id}", json=_edit_body(ip="10.0.0.2"))
+
+    assert response.status_code == 409
+    assert authenticate(db, token) is not None
