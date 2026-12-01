@@ -323,7 +323,7 @@ function App() {
     if (
       host.is_active &&
       !window.confirm(
-        `Deactivate ${host.hostname}? Its related data will be preserved.`,
+        `Deactivate ${host.hostname}? Its related data will be preserved, but its access token is revoked. Rotate the token after reactivating.`,
       )
     ) {
       return;
