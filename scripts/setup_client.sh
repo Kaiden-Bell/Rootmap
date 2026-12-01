@@ -126,6 +126,8 @@ if [[ -n $HEAD_PUBKEY ]]; then
         ok "Added to $AUTH_KEYS"
     fi
     mv "$AUTH_KEYS.new" "$AUTH_KEYS"
+    echo "  Head login key fingerprint (must match the one setup_head.sh printed):"
+    printf '    %s\n' "$(ssh-keygen -lf <(printf '%s\n' "$HEAD_PUBKEY"))"
 fi
 
 # 6. Next steps ----------------------------------------------------------------
@@ -139,7 +141,8 @@ cat <<EOF
 
   This client: $(hostname)  $CLIENT_IP  (SSH port $SSH_PORT, account $SSH_USER)
 
-  SSH host key fingerprints. setup_head.sh shows the same ones before trusting this host:
+  This client's SSH host keys (they identify this machine). setup_head.sh --client-ip
+  shows these same fingerprints and asks you to confirm before trusting them:
 EOF
 for pub in /etc/ssh/ssh_host_*_key.pub; do
     printf '    %s\n' "$(ssh-keygen -lf "$pub")"

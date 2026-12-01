@@ -120,7 +120,7 @@ fi
 # 5. Server SSH key ------------------------------------------------------------
 # One key for all clients. grant installs its public half on each client, and
 # rotate logs in with it afterwards. Created on first use, never overwritten.
-step "RootMap server SSH key"
+step "RootMap login key (the head's own key, installed on each client)"
 KEY_INFO="$(cd "$REPO_DIR/backend" && uv run --quiet python -c '
 from src.auth import ssh_keys
 key = ssh_keys.load_or_create_server_key()
@@ -132,6 +132,7 @@ SERVER_KEY="$(sed -n 1p <<<"$KEY_INFO")"
 SERVER_KEY_FP="$(sed -n 2p <<<"$KEY_INFO")"
 SERVER_PUBKEY="$(sed -n 3p <<<"$KEY_INFO")"
 ok "$SERVER_KEY ($SERVER_KEY_FP)"
+echo "  setup_client.sh --head-pubkey prints this same fingerprint after installing the key."
 
 HEAD_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
 HEAD_IP="${HEAD_IP:-$(hostname -I | awk '{print $1}')}"
@@ -146,13 +147,14 @@ if [[ -n $CLIENT_IP ]]; then
     install -d -m 700 "$HOME/.ssh"
     touch "$HOME/.ssh/known_hosts"
     if ssh-keygen -F "$KNOWN_AS" >/dev/null; then
-        ok "Client host key already trusted"
+        ok "Client host key already trusted:"
+        ssh-keygen -lF "$KNOWN_AS" | grep -v '^#' | sed 's/^/    /'
     else
         SCAN="$(ssh-keyscan -p "$CLIENT_PORT" -T 5 "$CLIENT_IP" 2>/dev/null || true)"
         [[ -n $SCAN ]] || die "No SSH answer from $CLIENT_IP:$CLIENT_PORT. Is the client up and running sshd?"
-        echo "  The client presented these host keys:"
+        echo "  The client presented these host keys (they identify the client machine):"
         ssh-keygen -lf <(echo "$SCAN") | sed 's/^/    /'
-        echo "  Compare with the fingerprints setup_client.sh printed on the client."
+        echo "  They must match the host key fingerprints setup_client.sh printed on the client."
         confirm "Trust these keys?" || die "Host key not trusted; nothing was added."
         echo "$SCAN" >>"$HOME/.ssh/known_hosts"
         ok "Added to $HOME/.ssh/known_hosts"
