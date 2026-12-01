@@ -205,6 +205,10 @@ describe("host management", () => {
     await user.click(screen.getByRole("button", { name: "Register host" }));
 
     expect(await screen.findByText("web-01")).toBeTruthy();
+    const notice = screen.getByText(/Added web-01 as host ID/).closest('[role="status"]')!;
+    expect(notice.textContent).toContain("Added web-01 as host ID 1.");
+    expect(notice.textContent).toContain("grant --host-id 1 --ssh-user <user>");
+    expect(screen.getByRole("columnheader", { name: "ID" })).toBeTruthy();
     expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -255,6 +259,7 @@ describe("host management", () => {
     await user.click(screen.getByRole("button", { name: "Export CSV" }));
 
     const csv = await createObjectURL.mock.calls[0][0].text();
+    expect(csv.split("\n")[0]).toMatch(/^"?ID"?,/);
     expect(csv).toContain("db-01");
     expect(csv).not.toContain("web-01");
   });

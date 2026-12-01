@@ -515,6 +515,33 @@ label {
   font-size: 12px;
 }
 
+.form-message.success {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  border-color: #bfe3cb;
+  background: #f3fbf6;
+  color: #24663b;
+}
+
+.form-message.success p {
+  margin: 0;
+}
+
+.form-message .command {
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #fff;
+  color: #1f2d3a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  user-select: all;
+}
+
+.form-message.success .text-button {
+  min-height: 0;
+  padding: 0;
+}
+
 .host-toolbar-actions {
   display: flex;
   flex-wrap: wrap;
