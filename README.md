@@ -37,6 +37,8 @@ sudo apt install git
 git clone -b dev-branch https://github.com/Kaiden-Bell/Rootmap.git
 ```
 
+**Quick setup:** `scripts/setup_head.sh` and `scripts/setup_client.sh` (run as root) do steps 4–5 for each role, including SSH, and print the remaining commands. Run with `--help` for options. Otherwise, continue below.
+
 **3. Configure ports and credentials in installation scripts if desired**
    
 **4. Install Rootmap components**  
