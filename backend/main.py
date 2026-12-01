@@ -223,23 +223,30 @@ async def read_request(timer_status: int, token_value: str):
     return {"timer_status": timer_status, "token_value": token_value}
 
 @app.post("/client-report")
-async def display_data(payload: dict):
+async def receive_report(payload: dict):
     # 1. VIEW DATA ON SERVER SIDE: This prints the incoming JSON to your console
     print("\n================ RECEIVED POST DATA ================")
     print(payload)
     print("====================================================\n")
+    
+    # 2. UPDATE HOST DATA
     with connect_to_database() as connection:
         connection.execute(
             """
-            INSERT INTO hosts (host_name, host_ip, operating_system, os_release, subnet_mask)
-            VALUES (%s, %s, %s, %s, %s)
+            UPDATE hosts SET 
+            host_name = %s,
+            operating_system = %s,
+            os_release = %s,
+            subnet_mask = %s,
+            is_active = TRUE
+            WHERE host_name = %s
             """,
             (
-                payload.get("Hostname"),
-                payload.get("IP Address"),
-                payload.get("Operating System"),
-                payload.get("OS Release"),
-                int(payload["Subnet Mask"]) if payload.get("Subnet Mask") else None,
+                payload["host"]["hostname"],
+                payload["host"]["os"],
+                payload["host"]["os_version"],
+                payload["host"]["ip_addresses"][0]["prefix"],
+                payload["host"]["hostname"],
             ),
         )
     
