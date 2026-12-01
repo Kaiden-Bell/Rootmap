@@ -143,6 +143,10 @@ class HostInput(BaseModel):
         return value
 
 
+class HostStatusInput(BaseModel):
+    is_active: bool
+
+
 # Check if API is running
 @app.get("/")
 async def read_root() -> dict[str, str]:
@@ -242,22 +246,101 @@ async def display_data(payload: dict):
 # Save host and return host
 @app.post("/api/hosts", status_code=status.HTTP_201_CREATED)
 async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
-    
+    try:
+        with connect_to_database() as connection:
+            row = connection.execute(
+                f"""
+                INSERT INTO hosts
+                    (host_name, host_ip, operating_system, os_release, subnet_mask)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING {HOST_COLUMNS}
+                """,
+                (
+                    host.hostname,
+                    host.ip,
+                    host.operating_system,
+                    host.os_release,
+                    host.subnet_mask,
+                ),
+            ).fetchone()
+    except psycopg.errors.UniqueViolation as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_host_conflict_message(error),
+        ) from error
+
+    return dict(row)
+
+
+@app.put("/api/hosts/{host_id}")
+async def update_host(
+    host_id: int, host: HostInput
+) -> dict[str, int | str | bool | None]:
+    try:
+        with connect_to_database() as connection:
+            row = connection.execute(
+                f"""
+                UPDATE hosts
+                SET host_name = %s,
+                    host_ip = %s,
+                    operating_system = %s,
+                    os_release = %s,
+                    subnet_mask = %s
+                WHERE host_id = %s
+                RETURNING {HOST_COLUMNS}
+                """,
+                (
+                    host.hostname,
+                    host.ip,
+                    host.operating_system,
+                    host.os_release,
+                    host.subnet_mask,
+                    host_id,
+                ),
+            ).fetchone()
+    except psycopg.errors.UniqueViolation as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_host_conflict_message(error),
+        ) from error
+
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Host not found.",
+        )
+
+    return dict(row)
+
+
+@app.patch("/api/hosts/{host_id}/status")
+async def update_host_status(
+    host_id: int, host_status: HostStatusInput
+) -> dict[str, int | str | bool | None]:
     with connect_to_database() as connection:
         row = connection.execute(
             f"""
-            INSERT INTO hosts
-                (host_name, host_ip, operating_system, os_release, subnet_mask)
-            VALUES (%s, %s, %s, %s, %s)
+            UPDATE hosts
+            SET is_active = %s
+            WHERE host_id = %s
             RETURNING {HOST_COLUMNS}
             """,
-            (
-                host.hostname,
-                host.ip,
-                host.operating_system,
-                host.os_release,
-                host.subnet_mask,
-            ),
+            (host_status.is_active, host_id),
         ).fetchone()
-    
+
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Host not found.",
+        )
+
     return dict(row)
+
+
+def _host_conflict_message(error: psycopg.errors.UniqueViolation) -> str:
+    constraint = error.diag.constraint_name or ""
+    if "host_name" in constraint:
+        return "A host with this hostname is already registered."
+    if "host_ip" in constraint:
+        return "A host with this IP address is already registered."
+    return "A host with this hostname or IP address is already registered."
