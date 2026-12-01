@@ -1,8 +1,8 @@
 /* Set the page's basic text and colors */
 :root {
   font-family: Arial, Helvetica, sans-serif;
-  color: #111;
-  background: #fff;
+  color: #263a4d;
+  background: #f3f5f7;
   font-synthesis: none;
   text-rendering: optimizeSpeed;
 }
@@ -12,16 +12,17 @@
   box-sizing: border-box;
 }
 
-/* Set pages minimum size and remove the browser margin */
+/* Set page minimum size and remove the browser margin */
 body {
   min-width: 320px;
   min-height: 100vh;
   margin: 0;
+  background: #f3f5f7;
 }
 
 /* Make keyboard focus visible */
 button:focus-visible,
 input:focus-visible {
-  outline: 2px solid #111;
+  outline: 2px solid #2878ce;
   outline-offset: 2px;
 }
