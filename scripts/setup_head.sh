@@ -179,11 +179,17 @@ if [[ -n $CLIENT_IP ]]; then
 fi
 
 # 7. Next steps ----------------------------------------------------------------
+if [[ -n $CLIENT_IP ]]; then
+    ADD_HOST_IP="IP $CLIENT_IP"
+else
+    ADD_HOST_IP="the client's own IP"
+fi
+
 step "Head node ready. Next, by hand:"
 cat <<EOF
 
-  1. Add the client host on the dashboard (http://$HEAD_IP:$FRONTEND_PORT) with its real
-     hostname and IP, and note its host ID.
+  1. Add the client on the dashboard with its hostname and $ADD_HOST_IP,
+     and note its host ID.
 
   2. Grant it a token (on this machine, as root):
        cd $REPO_DIR/backend
