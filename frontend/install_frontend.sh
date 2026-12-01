@@ -1,14 +1,37 @@
 #!/bin/bash
 # Assumes install_backend.sh has been run, and that you are running this script as root.
-# Execute this script from the Rootmap/frontend/ directory.
+# Keep this script in the frontend/ directory. It can be run from anywhere.
+
+# Use the directory this script is in, not the directory it was called from
+APP_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+cd "$APP_DIR" || exit 1
+if [ ! -f package.json ]; then
+    echo "ERROR: package.json not found in $APP_DIR" >&2
+    exit 1
+fi
 
 # Install dependencies
 echo "Installing frontend dependencies..."
-apt-get update && apt-get upgrade -y
-apt-get install -y ca-certificates curl gnupg
-curl -fsSL https://nodesource.com | bash -
-apt-get install -y nodejs
-npm install
+apt update && apt upgrade -y
+
+# Install Node.js 24 (includes npm) from NodeSource
+apt install -y ca-certificates curl
+apt remove -y npm libnode-dev   # Ubuntu's packages can conflict with NodeSource's
+curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+apt install -y nodejs
+
+# Stop here if the correct versions were not installed
+if ! node -e 'process.exit(process.versions.node.split(".")[0] === "24" ? 0 : 1)' || ! npm --version > /dev/null; then
+    echo "ERROR: Node.js 24 and npm were not installed correctly." >&2
+    exit 1
+fi
+echo "Using Node.js $(node --version), npm $(npm --version)"
+
+echo "Running npm install in $APP_DIR..."
+if ! npm install; then
+    echo "ERROR: npm install failed." >&2
+    exit 1
+fi
 
 # Configuration
 SERVICE_NAME="rootmap_frontend"
@@ -16,19 +39,16 @@ HOST="0.0.0.0"
 PORT="5173"
 APP_USER="root"
 
-# Detect project directory
-PROJECT_DIR=$(pwd)
-
 # Create systemd service file
 echo "Writing systemd service file..."
 SERVICE_FILE_CONTENT="[Unit]
 Description=Rootmap Frontend Service
-After=network.target rootmap_backend.service
+After=network.target
 
 [Service]
 Type=simple
 User=$APP_USER
-WorkingDirectory=$PROJECT_DIR
+WorkingDirectory=$APP_DIR
 ExecStart=/usr/bin/npm run dev -- --host $HOST --port $PORT
 Restart=on-failure
 
