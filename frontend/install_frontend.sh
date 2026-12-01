@@ -4,8 +4,10 @@
 
 # Install dependencies
 echo "Installing frontend dependencies..."
-apt update && apt upgrade -y
-apt install npm -y
+apt-get update && apt-get upgrade -y
+apt-get install -y ca-certificates curl gnupg
+curl -fsSL https://nodesource.com | bash -
+apt-get install -y nodejs
 npm install
 
 # Configuration
