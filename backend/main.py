@@ -6,7 +6,7 @@ from typing import Annotated
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from src.auth import get_current_client
+from src.auth import get_current_client, revoke_host_tokens
 from src.db import get_connection
 from src.db.init_db import init_db
 from src.models.models import ClientIdentity, ReportCreated, SystemReport
@@ -242,12 +242,24 @@ async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
     return dict(row)
 
 
+# Edit a host. A changed IP means the token and SSH user belong to the old
+# machine, so both are dropped and the new address must be granted again.
 @app.put("/api/hosts/{host_id}")
 async def update_host(
     host_id: int, host: HostInput
 ) -> dict[str, int | str | bool | None]:
     try:
         with connect_to_database() as connection:
+            current = connection.execute(
+                "SELECT host_ip FROM hosts WHERE host_id = %s FOR UPDATE",
+                (host_id,),
+            ).fetchone()
+            if current is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Host not found.",
+                )
+
             row = connection.execute(
                 f"""
                 UPDATE hosts
@@ -268,21 +280,24 @@ async def update_host(
                     host_id,
                 ),
             ).fetchone()
+
+            if current["host_ip"] != host.ip:
+                revoke_host_tokens(connection, host_id)
+                connection.execute(
+                    "UPDATE hosts SET ssh_username = NULL WHERE host_id = %s",
+                    (host_id,),
+                )
     except psycopg.errors.UniqueViolation as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=_host_conflict_message(error),
         ) from error
 
-    if row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Host not found.",
-        )
-
     return dict(row)
 
 
+# Activate or deactivate a host. Deactivating revokes its tokens, so turning it
+# back on doesn't revive the old token; run `cli rotate` to issue a new one.
 @app.patch("/api/hosts/{host_id}/status")
 async def update_host_status(
     host_id: int, host_status: HostStatusInput
@@ -297,6 +312,9 @@ async def update_host_status(
             """,
             (host_status.is_active, host_id),
         ).fetchone()
+
+        if row is not None and not host_status.is_active:
+            revoke_host_tokens(connection, host_id)
 
     if row is None:
         raise HTTPException(
