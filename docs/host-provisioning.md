@@ -63,6 +63,7 @@ uv run python -m src.auth.cli revoke --host-id 1
 | --- | --- |
 | `SSH connection ... failed: Server ... not found in known_hosts` | Run `ssh-keyscan` for the host first. |
 | `SSH login as admin@X was rejected` | Wrong password, or password SSH disabled (use `--key`). |
+| `SSH login as root@X was rejected ... PermitRootLogin` | The host blocks root password logins (the Ubuntu/Debian default). Use a non-root sudo account, or `--key` with a key root accepts. |
 | `sudo failed for admin` | Wrong password, or the account isn't in sudoers. Nothing was installed. |
 | `has not been set up yet. Run grant first.` | `rotate` on a host that was never granted. |
 | `already has an active token. Use rotate instead.` | The host is already set up. |

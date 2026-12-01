@@ -34,6 +34,7 @@ class FakeSSHClient:
     fail_sudo = False
     fail_install = False
     fail_key_login = False
+    fail_root_password = False
     corrupt_hash = False
     policy = None
     loaded_system_keys = False
@@ -53,12 +54,17 @@ class FakeSSHClient:
         FakeSSHClient.connects.append({"hostname": hostname, **kwargs})
         if "pkey" in kwargs and FakeSSHClient.fail_key_login:
             raise paramiko.AuthenticationException("denied")
+        if (kwargs.get("username") == "root" and "password" in kwargs
+                and FakeSSHClient.fail_root_password):
+            raise paramiko.AuthenticationException("denied")
 
     def exec_command(self, command):
         FakeSSHClient.commands.append(command)
         if command.startswith("sudo"):
             return self._session(1 if FakeSSHClient.fail_sudo else 0, on_stdin=None,
                                  err=b"Sorry, try again.")
+        if command.startswith("install -d"):
+            return self._session(0)
         if command.startswith("umask 077 && mkdir -p ~/.ssh"):
             return self._session(0, on_stdin=self._add_key)
         if command.startswith("umask 077 && cat"):
@@ -117,6 +123,7 @@ def fake_ssh(monkeypatch):
     FakeSSHClient.fail_sudo = False
     FakeSSHClient.fail_install = False
     FakeSSHClient.fail_key_login = False
+    FakeSSHClient.fail_root_password = False
     FakeSSHClient.corrupt_hash = False
     FakeSSHClient.policy = None
     FakeSSHClient.loaded_system_keys = False
@@ -206,6 +213,12 @@ def test_token_dir_is_created_with_sudo_and_owned_by_the_ssh_user():
         "sudo -S -k -p '' install -d -m 700 -o admin /etc/rootmap"
     )
     assert _token_dir_command("admin", InstallSpec(), None).startswith("sudo -n install")
+
+
+def test_root_creates_token_dir_without_sudo():
+    assert _token_dir_command("root", InstallSpec(), PASSWORD) == (
+        "install -d -m 700 -o root /etc/rootmap"
+    )
 
 
 @pytest.mark.parametrize(
@@ -316,6 +329,30 @@ def test_admin_key_login_with_nopasswd_sudo(db, fake_ssh, server_key):
     assert admin["key_filename"] == "/home/admin/.ssh/id_ed25519"
     assert "password" not in admin
     assert fake_ssh.commands[0].startswith("sudo -n ")
+
+
+@pytest.mark.db
+def test_root_key_grant_skips_sudo_and_sends_no_password(db, fake_ssh, server_key):
+    host_id = add_host(db)
+
+    grant(db, host_id, server_key, ssh_user="root", password=PASSWORD,
+          key_filename="/root/.ssh/id_ed25519")
+
+    assert fake_ssh.commands[0].startswith("install -d ")
+    assert all(PASSWORD.encode() not in data for data in fake_ssh.stdin)
+    assert ssh_username(db, host_id) == "root"
+
+
+@pytest.mark.db
+def test_rejected_root_password_login_explains_permitrootlogin(db, fake_ssh, server_key):
+    host_id = add_host(db)
+    fake_ssh.fail_root_password = True
+
+    with pytest.raises(ProvisionError, match="PermitRootLogin") as err:
+        grant(db, host_id, server_key, ssh_user="root")
+
+    assert PASSWORD not in str(err.value)
+    assert token_count(db, host_id) == 0
 
 
 @pytest.mark.db

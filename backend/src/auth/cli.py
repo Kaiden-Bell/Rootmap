@@ -83,16 +83,20 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "rotate":
                 rotate_host_token(connection, args.host_id, spec=spec)
             else:
-                prompt = (
-                    f"sudo password for {args.ssh_user} (empty if NOPASSWD): "
-                    if args.key_filename
-                    else f"Password for {args.ssh_user} (used once, not stored): "
-                )
+                if args.key_filename and args.ssh_user == "root":
+                    password = ""
+                else:
+                    prompt = (
+                        f"sudo password for {args.ssh_user} (empty if NOPASSWD): "
+                        if args.key_filename
+                        else f"Password for {args.ssh_user} (used once, not stored): "
+                    )
+                    password = getpass.getpass(prompt)
                 provision_host(
                     connection,
                     args.host_id,
                     ssh_user=args.ssh_user,
-                    password=getpass.getpass(prompt),
+                    password=password,
                     key_filename=args.key_filename,
                     spec=spec,
                 )

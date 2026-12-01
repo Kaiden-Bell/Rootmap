@@ -82,7 +82,13 @@ def _connect(target: SSHTarget) -> paramiko.SSHClient:
         )
     except paramiko.AuthenticationException:
         client.close()
-        raise ProvisionError(f"SSH login as {target.user}@{target.host} was rejected.") from None
+        message = f"SSH login as {target.user}@{target.host} was rejected."
+        if target.user == "root" and target.password is not None:
+            message += (
+                " Most systems block root password logins (PermitRootLogin"
+                " prohibit-password). Use a non-root sudo account, or --key."
+            )
+        raise ProvisionError(message) from None
     except paramiko.SSHException as exc:
         client.close()
         raise ProvisionError(f"SSH connection to {target.host} failed: {exc}") from None
@@ -117,9 +123,13 @@ def _token_dir_command(user: str, spec: InstallSpec, sudo_password: str | None) 
 
     -S reads the password from stdin; -k ignores cached sudo credentials so the
     password is always consumed; -n (no password) only works with NOPASSWD.
+    Root skips sudo entirely.
     """
+    command = f"install -d -m 700 -o {shlex.quote(user)} {shlex.quote(_token_dir(spec))}"
+    if user == "root":
+        return command
     sudo = "sudo -S -k -p ''" if sudo_password else "sudo -n"
-    return f"{sudo} install -d -m 700 -o {shlex.quote(user)} {shlex.quote(_token_dir(spec))}"
+    return f"{sudo} {command}"
 
 def authorized_key_command() -> str:
     """Append the public key from stdin to ~/.ssh/authorized_keys, once."""
@@ -187,10 +197,13 @@ def provision_host(connection, host_id: int, *, ssh_user: str, password: str | N
         token = issue_token(connection, host_id)
         client = _connect(admin)
         try:
-            sudo_stdin = f"{password}\n".encode() if password else b""
+            is_root = ssh_user == "root"
+            sudo_stdin = f"{password}\n".encode() if password and not is_root else b""
             try:
                 _run(client, _token_dir_command(ssh_user, spec, password), stdin_data=sudo_stdin)
             except ProvisionError:
+                if is_root:
+                    raise
                 raise ProvisionError(
                     f"sudo failed for {ssh_user} on {host['host_ip']}. The account needs "
                     "sudo rights, and the password must be correct."
