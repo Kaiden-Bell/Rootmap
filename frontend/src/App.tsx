@@ -17,6 +17,7 @@ type Host = {
   subnet_mask: number | null;
   collection_interval: number;
   is_active: boolean;
+  ssh_user: string;
   ssh_port: number;
 };
 
@@ -284,13 +285,9 @@ function App() {
 
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
-    const subnetMask = String(form.get("subnet_mask") ?? "").trim();
     const body = {
-      hostname: String(form.get("hostname") ?? "").trim(),
+      ssh_user: String(form.get("ssh_user") ?? "").trim(),
       ip: String(form.get("ip") ?? "").trim(),
-      operating_system: String(form.get("operating_system") ?? "").trim(),
-      os_release: String(form.get("os_release") ?? "").trim(),
-      subnet_mask: subnetMask ? Number(subnetMask) : null,
     };
 
     try {
@@ -776,12 +773,12 @@ function HostsPage({
             onSubmit={onSaveHost}
           >
             <label>
-              Hostname
+              SSH User
               <input
-                name="hostname"
-                autoComplete="off"
-                defaultValue={editingHost?.hostname ?? ""}
-                required
+                name="ssh_user"
+                type="text"
+                defaultValue={editingHost?.ssh_user ?? ""}
+                placeholder="Username for SSH access"
               />
             </label>
             <label>
@@ -793,38 +790,6 @@ function HostsPage({
                 required
               />
             </label>
-            <label>
-              Operating system
-              <input
-                name="operating_system"
-                placeholder="Ubuntu"
-                defaultValue={editingHost?.operating_system ?? ""}
-                required
-              />
-            </label>
-            <label>
-              OS release
-              <input
-                name="os_release"
-                placeholder="24.04"
-                defaultValue={editingHost?.os_release ?? ""}
-                required
-              />
-            </label>
-            <label>
-              Subnet mask
-              <input
-                name="subnet_mask"
-                type="number"
-                min="0"
-                max="128"
-                defaultValue={editingHost?.subnet_mask ?? ""}
-                placeholder="Optional CIDR prefix, e.g. 24"
-              />
-            </label>
-            <p className="field-note">
-              Subnet mask is the CIDR prefix length, not a dotted-decimal value.
-            </p>
             <div className="form-actions">
               <button className="secondary-button" type="button" onClick={onCancelAdd}>
                 Cancel

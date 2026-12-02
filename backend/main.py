@@ -124,16 +124,10 @@ class PasswordChangeRequest(BaseModel):
 # Mirrors the system_collector.py JSON; the aliases accept its keys as-is.
 class HostInput(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
-
-    hostname: Annotated[str, Field(min_length=1, alias="Hostname")]
+    ssh_user: Annotated[str, Field(min_length=1, alias="SSH User")]
     ip: Annotated[str, Field(min_length=1, alias="IP Address")]
-    operating_system: Annotated[str, Field(min_length=1, alias="Operating System")]
-    os_release: Annotated[str, Field(min_length=1, alias="OS Release")]
-    # CIDR prefix length (e.g. 24), sent by the collector as a string
-    subnet_mask: Annotated[int | None, Field(ge=0, le=128, alias="Subnet Mask")] = None
-
     # Reject fields containing only spaces.
-    @field_validator("hostname", "ip", "operating_system", "os_release")
+    @field_validator("ssh_user", "ip")
     @classmethod
     def values_must_not_be_only_whitespace(cls, value: str) -> str:
         value = value.strip()
@@ -258,16 +252,13 @@ async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
             row = connection.execute(
                 f"""
                 INSERT INTO hosts
-                    (host_name, host_ip, operating_system, os_release, subnet_mask)
-                VALUES (%s, %s, %s, %s, %s)
+                    (ssh_user, host_ip)
+                VALUES (%s, %s)
                 RETURNING {HOST_COLUMNS}
                 """,
                 (
-                    host.hostname,
+                    host.ssh_user,
                     host.ip,
-                    host.operating_system,
-                    host.os_release,
-                    host.subnet_mask,
                 ),
             ).fetchone()
     except psycopg.errors.UniqueViolation as error:
@@ -288,20 +279,14 @@ async def update_host(
             row = connection.execute(
                 f"""
                 UPDATE hosts
-                SET host_name = %s,
-                    host_ip = %s,
-                    operating_system = %s,
-                    os_release = %s,
-                    subnet_mask = %s
+                SET ssh_user = %s,
+                    host_ip = %s
                 WHERE host_id = %s
                 RETURNING {HOST_COLUMNS}
                 """,
                 (
-                    host.hostname,
+                    host.ssh_user,
                     host.ip,
-                    host.operating_system,
-                    host.os_release,
-                    host.subnet_mask,
                     host_id,
                 ),
             ).fetchone()
