@@ -2,7 +2,7 @@ import os
 import argparse
 
 import httpx
-from scripts.host import SystemCollector
+from client.src.rootmap_client.scripts.old.host import SystemCollector
 
 argument_parser = argparse.ArgumentParser(description="Rootmap Client")
 argument_parser.add_argument("--head-ip", type=str, default="127.0.0.1", help="IP address of the Rootmap head node")
