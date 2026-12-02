@@ -1,21 +1,18 @@
-from fastapi import FastAPI, Request
 import hashlib
 import hmac
 import secrets
 from contextlib import asynccontextmanager
 from typing import Annotated
-
 import psycopg
-from fastapi import FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-
+from src.auth import get_current_client, revoke_host_tokens
 from src.db import get_connection
 from src.db.init_db import init_db
-
+from src.models.models import ClientIdentity, ReportCreated, SystemReport
 
 # Set the number of password hashes
 PASSWORD_HASH_ROUNDS = 100_000
-
 
 # Hash password
 def hash_password(password: str, salt: str | None = None) -> str:
@@ -25,35 +22,21 @@ def hash_password(password: str, salt: str | None = None) -> str:
     )
     return f"{salt}${digest.hex()}"
 
-
 # Check password against hashed password
 def password_matches(password: str, stored_hash: str) -> bool:
     salt, expected_digest = stored_hash.split("$", maxsplit=1)
     actual_hash = hash_password(password, salt).split("$", maxsplit=1)[1]
     return hmac.compare_digest(actual_hash, expected_digest)
 
-
 # Connect to PostgreSQL
 def connect_to_database() -> psycopg.Connection:
     return get_connection()
 
-
 # Create tables with initial admin account if missing
 def initialize_database() -> None:
     init_db()
-    
+
     with connect_to_database() as connection:
-        connection.execute(
-            "ALTER TABLE hosts ADD COLUMN IF NOT EXISTS operating_system "
-            "VARCHAR(255) NOT NULL DEFAULT ''"
-        )
-        connection.execute(
-            "ALTER TABLE hosts ADD COLUMN IF NOT EXISTS os_release "
-            "VARCHAR(255) NOT NULL DEFAULT ''"
-        )
-        connection.execute(
-            "ALTER TABLE hosts ADD COLUMN IF NOT EXISTS subnet_mask INTEGER"
-        )
         connection.execute(
             "ALTER TABLE hosts ALTER COLUMN collection_interval SET DEFAULT 300"
         )
@@ -69,7 +52,7 @@ def initialize_database() -> None:
         ).fetchone()["has_os_column"]
         if has_os_column:
             connection.execute(
-                "UPDATE hosts SET operating_system = os WHERE operating_system = ''"
+                "UPDATE hosts SET operating_system = os WHERE operating_system IS NULL"
             )
         connection.execute(
             """
@@ -87,17 +70,14 @@ def initialize_database() -> None:
             ("Admin", hash_password("Password")),
         )
 
-
 # Set up the database when API starts up
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     initialize_database()
     yield
 
-
 # Create the API app
 app = FastAPI(title="RootMap Dashboard API", lifespan=lifespan)
-
 
 # Host columns returned by the API (SQL column AS API field)
 HOST_COLUMNS = (
@@ -106,12 +86,10 @@ HOST_COLUMNS = (
     "collection_interval, is_active, ssh_port"
 )
 
-
 # Define the login request fields
 class LoginRequest(BaseModel):
     username: Annotated[str, Field(min_length=1)]
     password: Annotated[str, Field(min_length=1)]
-
 
 # Define the password-change request fields
 class PasswordChangeRequest(BaseModel):
@@ -119,19 +97,18 @@ class PasswordChangeRequest(BaseModel):
     current_password: Annotated[str, Field(min_length=1)]
     new_password: Annotated[str, Field(min_length=8)]
 
-
 # Define the host fields
 # Mirrors the system_collector.py JSON; the aliases accept its keys as-is.
 class HostInput(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
-    ssh_user: Annotated[str, Field(min_length=1, alias="SSH User")]
+    ssh_username: Annotated[str, Field(min_length=1, alias="SSH User")]
     ip: Annotated[str, Field(min_length=1, alias="IP Address")]
     # Reject fields containing only spaces.
-    @field_validator("ssh_user", "ip")
+    @field_validator("ssh_username", "ip")
     @classmethod
     def values_must_not_be_only_whitespace(cls, value: str) -> str:
         value = value.strip()
-        
+
         if not value:
             raise ValueError("This field cannot be blank.")
         return value
@@ -146,11 +123,10 @@ class HostStatusInput(BaseModel):
 async def read_root() -> dict[str, str]:
     return {"message": "RootMap Dashboard API"}
 
-
 # Check if password needs to be changed
 @app.post("/api/login")
 async def login(request: LoginRequest) -> dict[str, str | bool]:
-    
+
     with connect_to_database() as connection:
         user = connection.execute(
             "SELECT password_hash, must_change_pw AS must_change_password "
@@ -163,23 +139,21 @@ async def login(request: LoginRequest) -> dict[str, str | bool]:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Username or password is incorrect.",
         )
-
     return {
         "username": request.username,
         "must_change_password": bool(user["must_change_password"]),
     }
 
-
 # Change account password
 @app.post("/api/change-password")
 async def change_password(request: PasswordChangeRequest) -> dict[str, str]:
-    
+
     with connect_to_database() as connection:
         user = connection.execute(
             "SELECT password_hash FROM users WHERE username = %s",
             (request.username,),
         ).fetchone()
-        
+
         if user is None or not password_matches(
             request.current_password, user["password_hash"]
         ):
@@ -196,9 +170,7 @@ async def change_password(request: PasswordChangeRequest) -> dict[str, str]:
             """,
             (hash_password(request.new_password), request.username),
         )
-
     return {"message": "Password changed."}
-
 
 # Return saved hosts
 @app.get("/api/hosts")
@@ -208,9 +180,9 @@ async def list_hosts() -> list[dict[str, int | str | bool | None]]:
         rows = connection.execute(
             f"SELECT {HOST_COLUMNS} FROM hosts ORDER BY host_id DESC"
         ).fetchall()
-    
     return [dict(row) for row in rows]
 
+<<<<<<< HEAD
 
 @app.get("/init-request/")
 async def read_request(timer_status: int, token_value: str):
@@ -241,9 +213,33 @@ async def receive_report(payload: dict):
                 payload["host"]["os_version"],
                 payload["host"]["ip_addresses"][0]["prefix"],
                 payload["host"]["hostname"],
+=======
+# Receive a collector report from an authenticated host.
+# The host is taken from the token only, so a report can't name another host.
+@app.post("/reports", status_code=status.HTTP_201_CREATED, response_model=ReportCreated)
+def create_report(report: SystemReport, client: ClientIdentity = Depends(get_current_client),
+) -> ReportCreated:
+    with connect_to_database() as connection:
+        connection.execute(
+            """
+            UPDATE hosts
+            SET operating_system = %s, os_release = %s, subnet_mask = %s
+            WHERE host_id = %s
+            """,
+            (
+                report.operating_system,
+                report.os_release,
+                report.subnet_mask,
+                client.host_id,
+>>>>>>> origin/feat/008-token-auth
             ),
         )
-    
+        row = connection.execute(
+            "INSERT INTO scans (status, host_id) VALUES ('completed', %s) RETURNING scan_id",
+            (client.host_id,),
+        ).fetchone()
+    return ReportCreated(scan_id=row["scan_id"])
+
 # Save host and return host
 @app.post("/api/hosts", status_code=status.HTTP_201_CREATED)
 async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
@@ -252,12 +248,12 @@ async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
             row = connection.execute(
                 f"""
                 INSERT INTO hosts
-                    (ssh_user, host_ip)
+                    (ssh_username, host_ip)
                 VALUES (%s, %s)
                 RETURNING {HOST_COLUMNS}
                 """,
                 (
-                    host.ssh_user,
+                    host.ssh_username,
                     host.ip,
                 ),
             ).fetchone()
@@ -270,41 +266,56 @@ async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
     return dict(row)
 
 
+# Edit a host. A changed IP means the token and SSH user belong to the old
+# machine, so both are dropped and the new address must be granted again.
 @app.put("/api/hosts/{host_id}")
 async def update_host(
     host_id: int, host: HostInput
 ) -> dict[str, int | str | bool | None]:
     try:
         with connect_to_database() as connection:
+            current = connection.execute(
+                "SELECT host_ip FROM hosts WHERE host_id = %s FOR UPDATE",
+                (host_id,),
+            ).fetchone()
+            if current is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Host not found.",
+                )
+
             row = connection.execute(
                 f"""
                 UPDATE hosts
-                SET ssh_user = %s,
+                SET ssh_username = %s,
                     host_ip = %s
                 WHERE host_id = %s
                 RETURNING {HOST_COLUMNS}
                 """,
                 (
-                    host.ssh_user,
+                    host.ssh_username,
                     host.ip,
                     host_id,
                 ),
             ).fetchone()
+
+            if current["host_ip"] != host.ip:
+                revoke_host_tokens(connection, host_id)
+                connection.execute(
+                    "UPDATE hosts SET ssh_usernamename = NULL WHERE host_id = %s",
+                    (host_id,),
+                )
     except psycopg.errors.UniqueViolation as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=_host_conflict_message(error),
         ) from error
 
-    if row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Host not found.",
-        )
-
     return dict(row)
 
 
+# Activate or deactivate a host. Deactivating revokes its tokens, so turning it
+# back on doesn't revive the old token; run `cli rotate` to issue a new one.
 @app.patch("/api/hosts/{host_id}/status")
 async def update_host_status(
     host_id: int, host_status: HostStatusInput
@@ -319,6 +330,9 @@ async def update_host_status(
             """,
             (host_status.is_active, host_id),
         ).fetchone()
+
+        if row is not None and not host_status.is_active:
+            revoke_host_tokens(connection, host_id)
 
     if row is None:
         raise HTTPException(

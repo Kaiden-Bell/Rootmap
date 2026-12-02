@@ -17,7 +17,7 @@ type Host = {
   subnet_mask: number | null;
   collection_interval: number;
   is_active: boolean;
-  ssh_user: string;
+  ssh_username: string;
   ssh_port: number;
 };
 
@@ -130,6 +130,7 @@ function csvCell(value: string | number | boolean | null): string {
 
 function downloadHostsCsv(hosts: Host[]) {
   const columns: Array<{ label: string; value: (host: Host) => string | number | boolean | null }> = [
+    { label: "ID", value: (host) => host.id },
     { label: "Hostname", value: (host) => host.hostname },
     { label: "IP address", value: (host) => host.ip },
     { label: "Operating system", value: (host) => host.operating_system },
@@ -166,6 +167,7 @@ function App() {
   const [isAddingHost, setIsAddingHost] = useState(false);
   const [editingHost, setEditingHost] = useState<Host | null>(null);
   const [hostError, setHostError] = useState<string | null>(null);
+  const [addedHost, setAddedHost] = useState<Host | null>(null);
   const [isLoadingHosts, setIsLoadingHosts] = useState(false);
   const [pendingHostId, setPendingHostId] = useState<number | null>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -286,7 +288,7 @@ function App() {
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     const body = {
-      ssh_user: String(form.get("ssh_user") ?? "").trim(),
+      ssh_username: String(form.get("ssh_username") ?? "").trim(),
       ip: String(form.get("ip") ?? "").trim(),
     };
 
@@ -303,6 +305,7 @@ function App() {
           ? currentHosts.map((host) => host.id === savedHost.id ? savedHost : host)
           : [savedHost, ...currentHosts],
       );
+      if (!editingHost) setAddedHost(savedHost);
       setIsAddingHost(false);
       setEditingHost(null);
       formElement.reset();
@@ -320,7 +323,7 @@ function App() {
     if (
       host.is_active &&
       !window.confirm(
-        `Deactivate ${host.hostname}? Its related data will be preserved.`,
+        `Deactivate ${host.hostname}? Its related data will be preserved, but its access token is revoked. Rotate the token after reactivating.`,
       )
     ) {
       return;
@@ -490,6 +493,8 @@ function App() {
             <HostsPage
               hosts={hosts}
               hostError={hostError}
+              addedHost={addedHost}
+              onDismissAdded={() => setAddedHost(null)}
               isLoadingHosts={isLoadingHosts}
               pendingHostId={pendingHostId}
               isAddingHost={isAddingHost}
@@ -505,12 +510,14 @@ function App() {
                 setEditingHost(host);
                 setIsAddingHost(false);
                 setHostError(null);
+                setAddedHost(null);
               }}
               onHostStatusChange={handleHostStatusChange}
               onStartAdd={() => {
                 setIsAddingHost(true);
                 setEditingHost(null);
                 setHostError(null);
+                setAddedHost(null);
               }}
             />
           )}
@@ -722,6 +729,8 @@ function Dashboard({
 function HostsPage({
   hosts,
   hostError,
+  addedHost,
+  onDismissAdded,
   isLoadingHosts,
   pendingHostId,
   isAddingHost,
@@ -735,6 +744,8 @@ function HostsPage({
 }: {
   hosts: Host[];
   hostError: string | null;
+  addedHost: Host | null;
+  onDismissAdded: () => void;
   isLoadingHosts: boolean;
   pendingHostId: number | null;
   isAddingHost: boolean;
@@ -775,9 +786,9 @@ function HostsPage({
             <label>
               SSH User
               <input
-                name="ssh_user"
+                name="ssh_username"
                 type="text"
-                defaultValue={editingHost?.ssh_user ?? ""}
+                defaultValue={editingHost?.ssh_username ?? ""}
                 placeholder="Username for SSH access"
               />
             </label>
@@ -840,6 +851,18 @@ function HostsPage({
       </div>
 
       {hostError && <p className="form-message error" role="alert">{hostError}</p>}
+      {addedHost && (
+        <div className="form-message success" role="status">
+          <p>
+            Added {addedHost.hostname} as host ID <strong>{addedHost.id}</strong>. Grant it a
+            token on the head node, from <code>Rootmap/backend</code>:
+          </p>
+          <code className="command">
+            uv run python -m src.auth.cli grant --host-id {addedHost.id} --ssh-user &lt;user&gt;
+          </code>
+          <button className="text-button" onClick={onDismissAdded}>Dismiss</button>
+        </div>
+      )}
       <section className="panel host-list-panel">
         <div className="section-heading">
           <div>
@@ -1002,6 +1025,7 @@ export function HostTable({
       <table>
         <thead>
           <tr>
+            <th>ID</th>
             <th>Hostname</th>
             <th>IP address</th>
             <th>Operating system</th>
@@ -1016,6 +1040,7 @@ export function HostTable({
         <tbody>
           {hosts.map((host) => (
             <tr key={host.id}>
+              <td>{host.id}</td>
               <td>{host.hostname}</td>
               <td>{host.ip}</td>
               <td>{host.operating_system}</td>
