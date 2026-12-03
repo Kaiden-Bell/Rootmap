@@ -138,6 +138,7 @@ function downloadHostsCsv(hosts: Host[]) {
     { label: "Subnet mask", value: (host) => host.subnet_mask },
     { label: "Collection interval (s)", value: (host) => host.collection_interval },
     { label: "Status", value: (host) => host.is_active ? "Active" : "Inactive" },
+    { label: "SSH username", value: (host) => host.ssh_username },
     { label: "SSH port", value: (host) => host.ssh_port },
   ];
   const rows = [
@@ -1033,6 +1034,7 @@ export function HostTable({
             {!compact && <th>Subnet mask</th>}
             {!compact && <th>Collection interval</th>}
             <th>Status</th>
+            {!compact && <th>SSH username</th>}
             {!compact && <th>SSH port</th>}
             {!compact && onEdit && onSetStatus && <th>Actions</th>}
           </tr>
@@ -1057,6 +1059,7 @@ export function HostTable({
                   {host.is_active ? "Active" : "Inactive"}
                 </span>
               </td>
+              {!compact && <td>{host.ssh_username}</td>}
               {!compact && <td>{host.ssh_port}</td>}
               {!compact && onEdit && onSetStatus && (
                 <td>

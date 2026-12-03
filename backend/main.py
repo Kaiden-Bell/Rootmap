@@ -83,7 +83,7 @@ app = FastAPI(title="RootMap Dashboard API", lifespan=lifespan)
 HOST_COLUMNS = (
     "host_id AS id, host_name AS hostname, host_ip AS ip, "
     "operating_system, os_release, subnet_mask, "
-    "collection_interval, is_active, ssh_port"
+    "collection_interval, is_active, ssh_username, ssh_port"
 )
 
 # Define the login request fields
@@ -182,7 +182,6 @@ async def list_hosts() -> list[dict[str, int | str | bool | None]]:
         ).fetchall()
     return [dict(row) for row in rows]
 
-<<<<<<< HEAD
 
 @app.get("/init-request/")
 async def read_request(timer_status: int, token_value: str):
@@ -213,7 +212,9 @@ async def receive_report(payload: dict):
                 payload["host"]["os_version"],
                 payload["host"]["ip_addresses"][0]["prefix"],
                 payload["host"]["hostname"],
-=======
+            ),
+        )
+
 # Receive a collector report from an authenticated host.
 # The host is taken from the token only, so a report can't name another host.
 @app.post("/reports", status_code=status.HTTP_201_CREATED, response_model=ReportCreated)
@@ -231,7 +232,6 @@ def create_report(report: SystemReport, client: ClientIdentity = Depends(get_cur
                 report.os_release,
                 report.subnet_mask,
                 client.host_id,
->>>>>>> origin/feat/008-token-auth
             ),
         )
         row = connection.execute(
@@ -302,7 +302,7 @@ async def update_host(
             if current["host_ip"] != host.ip:
                 revoke_host_tokens(connection, host_id)
                 connection.execute(
-                    "UPDATE hosts SET ssh_usernamename = NULL WHERE host_id = %s",
+                    "UPDATE hosts SET ssh_username = NULL WHERE host_id = %s",
                     (host_id,),
                 )
     except psycopg.errors.UniqueViolation as error:
