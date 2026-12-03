@@ -99,6 +99,14 @@ CREATE TABLE IF NOT EXISTS users (
     must_change_pw BOOLEAN     NOT NULL DEFAULT TRUE
 );
 
+CREATE TABLE IF NOT EXISTS user_sessions (
+    session_id  INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id     INTEGER     NOT NULL REFERENCES users (user_id) ON DELETE CASCADE,
+    token_hash  TEXT        NOT NULL UNIQUE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ NOT NULL
+);
+
 -- Important indexes on FKs. 
 
 CREATE INDEX IF NOT EXISTS idx_scans_host_id             ON scans (host_id);
@@ -111,3 +119,4 @@ CREATE INDEX IF NOT EXISTS idx_scan_scripts_scan_id      ON scan_scripts (scan_i
 CREATE INDEX IF NOT EXISTS idx_scan_scripts_script_id    ON scan_scripts (script_id);
 CREATE INDEX IF NOT EXISTS idx_host_tokens_host_id       ON host_tokens (host_id);
 CREATE INDEX IF NOT EXISTS idx_users_role_name           ON users (role_name);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id     ON user_sessions (user_id);

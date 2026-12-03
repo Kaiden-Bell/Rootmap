@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -16,14 +17,20 @@ type Host = {
   os_release: string;
   subnet_mask: number | null;
   collection_interval: number;
-  is_active: boolean;
   ssh_port: number;
+  connection_status?: "online" | "offline" | "unknown";
 };
 
 //result of checking a users login
 type LoginResponse = {
   username: string;
   must_change_password: boolean;
+  access_token: string;
+};
+
+type User = {
+  id: number;
+  username: string;
 };
 
 // Screens shown during sign-in and dashboard use
@@ -35,7 +42,6 @@ type Page =
   | "hosts"
   | "collections"
   | "dependency-graph"
-  | "search"
   | "settings";
 
 const pageLabels: Record<Page, string> = {
@@ -43,20 +49,23 @@ const pageLabels: Record<Page, string> = {
   hosts: "Hosts",
   collections: "Collections",
   "dependency-graph": "Dependency Graph",
-  search: "Search",
   settings: "Settings",
 };
 
 async function apiRequest<T>(
   path: string,
-  options: { method?: string; body?: object } = {},
+  options: { method?: string; body?: object; accessToken?: string } = {},
 ): Promise<T> {
   let response: Response;
 
   try {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (options.accessToken) {
+      headers.Authorization = `Bearer ${options.accessToken}`;
+    }
     response = await fetch(`/api${path}`, {
       method: options.method ?? "GET",
-      headers: { "Content-Type": "application/json" },
+      headers,
       ...(options.body ? { body: JSON.stringify(options.body) } : {}),
     });
   } catch (error) {
@@ -135,7 +144,7 @@ function downloadHostsCsv(hosts: Host[]) {
     { label: "OS release", value: (host) => host.os_release },
     { label: "Subnet mask", value: (host) => host.subnet_mask },
     { label: "Collection interval (s)", value: (host) => host.collection_interval },
-    { label: "Status", value: (host) => host.is_active ? "Active" : "Inactive" },
+    { label: "Connectivity", value: (host) => host.connection_status ?? "Unknown" },
     { label: "SSH port", value: (host) => host.ssh_port },
   ];
   const rows = [
@@ -160,6 +169,10 @@ function App() {
   const [screen, setScreen] = useState<Screen>("login");
   const [activePage, setActivePage] = useState<Page>("dashboard");
   const [username, setUsername] = useState("");
+  const [accessToken, setAccessToken] = useState("");
+  const [isDarkMode, setIsDarkMode] = useState(
+    () => window.localStorage.getItem("rootmap-theme") === "dark",
+  );
   const [currentPassword, setCurrentPassword] = useState("");
   const [hosts, setHosts] = useState<Host[]>([]);
   const [isAddingHost, setIsAddingHost] = useState(false);
@@ -169,47 +182,96 @@ function App() {
   const [pendingHostId, setPendingHostId] = useState<number | null>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const hostsRequestGeneration = useRef(0);
   const breadcrumbItems = isAddingHost
     ? ["Hosts", "Add host"]
     : editingHost
       ? ["Hosts", "Edit host"]
       : [pageLabels[activePage]];
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = isDarkMode ? "dark" : "light";
+    window.localStorage.setItem("rootmap-theme", isDarkMode ? "dark" : "light");
+  }, [isDarkMode]);
+
   // Load saved hosts when dashboard opens
   useEffect(() => {
     if (screen !== "dashboard") return;
+    let isCurrent = true;
+    let isLoading = false;
+    const requestGeneration = hostsRequestGeneration;
 
     async function loadHosts() {
-      setIsLoadingHosts(true);
+      if (isLoading) return;
+      isLoading = true;
+      const generation = ++requestGeneration.current;
       setHostError(null);
 
       try {
-        setHosts(await apiRequest<Host[]>("/hosts"));
+        const loadedHosts = await apiRequest<Host[]>("/hosts");
+        if (isCurrent && generation === requestGeneration.current) setHosts(loadedHosts);
       } catch (error) {
-        setHostError(
-          requestErrorMessage(error, "Unable to load hosts. Check the API connection."),
-        );
+        if (isCurrent && generation === requestGeneration.current) {
+          setHostError(
+            requestErrorMessage(error, "Unable to load hosts. Check the API connection."),
+          );
+        }
       } finally {
-        setIsLoadingHosts(false);
+        isLoading = false;
+        if (isCurrent && generation === requestGeneration.current) setIsLoadingHosts(false);
       }
     }
 
     void loadHosts();
+    const refreshInterval = window.setInterval(() => void loadHosts(), 30_000);
+    return () => {
+      isCurrent = false;
+      requestGeneration.current++;
+      window.clearInterval(refreshInterval);
+    };
   }, [screen]);
 
   async function handleRefreshHosts() {
+    const generation = ++hostsRequestGeneration.current;
     setIsLoadingHosts(true);
     setHostError(null);
 
     try {
-      setHosts(await apiRequest<Host[]>("/hosts"));
+      const loadedHosts = await apiRequest<Host[]>("/hosts");
+      if (generation === hostsRequestGeneration.current) setHosts(loadedHosts);
     } catch (error) {
-      setHostError(
-        requestErrorMessage(error, "Unable to refresh hosts. Check the API connection."),
-      );
+      if (generation === hostsRequestGeneration.current) {
+        setHostError(
+          requestErrorMessage(error, "Unable to refresh hosts. Check the API connection."),
+        );
+      }
     } finally {
-      setIsLoadingHosts(false);
+      if (generation === hostsRequestGeneration.current) setIsLoadingHosts(false);
     }
+  }
+
+  async function handleSignOut() {
+    setLogoutError(null);
+    setIsSigningOut(true);
+    try {
+      await apiRequest("/logout", { method: "POST", accessToken });
+    } catch (error) {
+      if (!(error instanceof ApiRequestError && error.status === 401)) {
+        setLogoutError(requestErrorMessage(error, "Unable to sign out. Please try again."));
+        setIsSigningOut(false);
+        return;
+      }
+    }
+    hostsRequestGeneration.current++;
+    setScreen("login");
+    setAccessToken("");
+    setUsername("");
+    setHosts([]);
+    setIsAddingHost(false);
+    setEditingHost(null);
+    setIsSigningOut(false);
   }
 
   // Check the login and show next screen
@@ -228,11 +290,13 @@ function App() {
       });
 
       setUsername(result.username);
+      setAccessToken(result.access_token);
 
       if (result.must_change_password) {
         setCurrentPassword(password);
         setScreen("change-password");
       } else {
+        setIsLoadingHosts(true);
         setScreen("dashboard");
       }
     } catch (error) {
@@ -254,6 +318,12 @@ function App() {
 
     const form = new FormData(event.currentTarget);
     const newPassword = String(form.get("new-password") ?? "");
+    const confirmedPassword = String(form.get("confirm-password") ?? "");
+
+    if (newPassword !== confirmedPassword) {
+      setPasswordError("Passwords do not match.");
+      return;
+    }
 
     try {
       await apiRequest("/change-password", {
@@ -266,6 +336,7 @@ function App() {
       });
 
       setCurrentPassword("");
+      setIsLoadingHosts(true);
       setScreen("dashboard");
     } catch (error) {
       setPasswordError(
@@ -301,6 +372,8 @@ function App() {
           })
         : await apiRequest<Host>("/hosts", { method: "POST", body });
 
+      hostsRequestGeneration.current++;
+      setIsLoadingHosts(false);
       setHosts((currentHosts) =>
         editingHost
           ? currentHosts.map((host) => host.id === savedHost.id ? savedHost : host)
@@ -319,11 +392,13 @@ function App() {
     }
   }
 
-  async function handleHostStatusChange(host: Host, isActive: boolean) {
+  async function handleRemoveHost(host: Host) {
     if (
-      host.is_active &&
       !window.confirm(
-        `Deactivate ${host.hostname}? Its related data will be preserved.`,
+        `Are you sure you want to delete ${host.hostname}?\n\n` +
+          "All stored data pertaining to this host will be permanently deleted, " +
+          "including its scans, services, dependencies, evidence, and host tokens. " +
+          "This action cannot be undone.",
       )
     ) {
       return;
@@ -333,20 +408,15 @@ function App() {
     setPendingHostId(host.id);
 
     try {
-      const updatedHost = await apiRequest<Host>(`/hosts/${host.id}/status`, {
-        method: "PATCH",
-        body: { is_active: isActive },
-      });
-      setHosts((currentHosts) =>
-        currentHosts.map((currentHost) =>
-          currentHost.id === updatedHost.id ? updatedHost : currentHost,
-        ),
-      );
+      await apiRequest(`/hosts/${host.id}`, { method: "DELETE", accessToken });
+      hostsRequestGeneration.current++;
+      setIsLoadingHosts(false);
+      setHosts((currentHosts) => currentHosts.filter((currentHost) => currentHost.id !== host.id));
     } catch (error) {
       setHostError(
         requestErrorMessage(
           error,
-          `Unable to ${isActive ? "reactivate" : "deactivate"} host. Check the API connection.`,
+          "Unable to remove host. Check the API connection.",
         ),
       );
     } finally {
@@ -413,6 +483,16 @@ function App() {
                 required
               />
             </label>
+            <label>
+              Confirm new password
+              <input
+                name="confirm-password"
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                required
+              />
+            </label>
             <button className="primary-button auth-submit" type="submit">Update password</button>
           </form>
         </section>
@@ -446,10 +526,6 @@ function App() {
             </button>
           ))}
         </nav>
-        <div className="sidebar-footer">
-          <span className="status-dot" />
-          <span className="muted">RootMap · Local environment</span>
-        </div>
       </aside>
 
       <div className="main-area">
@@ -469,14 +545,12 @@ function App() {
             <span>{username}</span>
             <button
               className="sign-out-button"
-              onClick={() => {
-                setScreen("login");
-                setIsAddingHost(false);
-                setEditingHost(null);
-              }}
+              disabled={isSigningOut}
+              onClick={() => void handleSignOut()}
             >
               Sign out
             </button>
+            {logoutError && <p className="form-message error" role="alert">{logoutError}</p>}
           </div>
         </header>
 
@@ -509,7 +583,7 @@ function App() {
                 setIsAddingHost(false);
                 setHostError(null);
               }}
-              onHostStatusChange={handleHostStatusChange}
+              onRemoveHost={handleRemoveHost}
               onStartAdd={() => {
                 setIsAddingHost(true);
                 setEditingHost(null);
@@ -533,24 +607,420 @@ function App() {
               detail="A dependency graph will appear here when service discovery is available."
             />
           )}
-          {activePage === "search" && (
-            <OutlinePage
-              layout="search"
-              title="Search"
-              description="Find hosts, services, and dependencies across your infrastructure."
-              detail="Search will be available when service and dependency data is collected."
-            />
-          )}
           {activePage === "settings" && (
-            <OutlinePage
-              layout="settings"
-              title="Settings"
-              description="Manage your RootMap environment and collection preferences."
-              detail="Settings will appear here as configuration options become available."
+            <SettingsPage
+              username={username}
+              accessToken={accessToken}
+              isDarkMode={isDarkMode}
+              onToggleDarkMode={() => setIsDarkMode((current) => !current)}
+              onUsernameChanged={setUsername}
             />
           )}
         </main>
       </div>
+    </div>
+  );
+}
+
+function SettingsPage({
+  username,
+  accessToken,
+  isDarkMode,
+  onToggleDarkMode,
+  onUsernameChanged,
+}: {
+  username: string;
+  accessToken: string;
+  isDarkMode: boolean;
+  onToggleDarkMode: () => void;
+  onUsernameChanged: (username: string) => void;
+}) {
+  const [activeSection, setActiveSection] = useState<"account" | "users">("account");
+
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <h1>Settings</h1>
+          <p className="muted">Manage your account and application preferences.</p>
+        </div>
+      </div>
+      <nav className="settings-navigation" aria-label="Settings pages">
+        <button
+          type="button"
+          aria-current={activeSection === "account" ? "page" : undefined}
+          onClick={() => setActiveSection("account")}
+        >
+          Account
+        </button>
+        <button
+          type="button"
+          aria-current={activeSection === "users" ? "page" : undefined}
+          onClick={() => setActiveSection("users")}
+        >
+          User management
+        </button>
+      </nav>
+      {activeSection === "account" ? (
+        <AccountSettingsPage
+          username={username}
+          accessToken={accessToken}
+          isDarkMode={isDarkMode}
+          onToggleDarkMode={onToggleDarkMode}
+          onUsernameChanged={onUsernameChanged}
+        />
+      ) : (
+        <UserManagementPage username={username} accessToken={accessToken} />
+      )}
+    </>
+  );
+}
+
+function AccountSettingsPage({
+  username,
+  accessToken,
+  isDarkMode,
+  onToggleDarkMode,
+  onUsernameChanged,
+}: {
+  username: string;
+  accessToken: string;
+  isDarkMode: boolean;
+  onToggleDarkMode: () => void;
+  onUsernameChanged: (username: string) => void;
+}) {
+  const [newUsername, setNewUsername] = useState(username);
+  const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [usernameMessage, setUsernameMessage] = useState<string | null>(null);
+  const [isSavingUsername, setIsSavingUsername] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
+  const [isSavingPassword, setIsSavingPassword] = useState(false);
+
+  async function handleUsernameChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setUsernameError(null);
+    setUsernameMessage(null);
+
+    const trimmedUsername = newUsername.trim();
+    if (!trimmedUsername) {
+      setUsernameError("Username cannot be blank.");
+      return;
+    }
+    if (trimmedUsername === username) {
+      setUsernameMessage("Your username is unchanged.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Change your username from "${username}" to "${trimmedUsername}"?`,
+      )
+    ) {
+      return;
+    }
+
+    setIsSavingUsername(true);
+
+    try {
+      const updatedUser = await apiRequest<User>("/users/me", {
+        method: "PATCH",
+        body: { username: trimmedUsername },
+        accessToken,
+      });
+      setNewUsername(updatedUser.username);
+      onUsernameChanged(updatedUser.username);
+      setUsernameMessage("Your username was updated.");
+    } catch (requestError) {
+      setUsernameError(requestErrorMessage(requestError, "Unable to update your username."));
+    } finally {
+      setIsSavingUsername(false);
+    }
+  }
+
+  async function handleAccountPasswordChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPasswordError(null);
+    setPasswordMessage(null);
+
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const currentPassword = String(form.get("current-password") ?? "");
+    const newPassword = String(form.get("new-password") ?? "");
+    const confirmedPassword = String(form.get("confirm-password") ?? "");
+
+    if (newPassword !== confirmedPassword) {
+      setPasswordError("Passwords do not match.");
+      return;
+    }
+
+    setIsSavingPassword(true);
+    try {
+      await apiRequest("/change-password", {
+        method: "POST",
+        body: {
+          username,
+          current_password: currentPassword,
+          new_password: newPassword,
+        },
+      });
+      formElement.reset();
+      setPasswordMessage("Your password was updated.");
+    } catch (requestError) {
+      setPasswordError(
+        requestErrorMessage(requestError, "Unable to change your password."),
+      );
+    } finally {
+      setIsSavingPassword(false);
+    }
+  }
+
+  return (
+    <>
+      {usernameError && <p className="form-message error" role="alert">{usernameError}</p>}
+      {usernameMessage && <p className="form-message success" role="status">{usernameMessage}</p>}
+      <section className="panel settings-section account-settings">
+        <h2>Account</h2>
+        <form className="settings-inline-form" onSubmit={handleUsernameChange}>
+          <label>
+            Edit username
+            <input
+              name="username"
+              autoComplete="username"
+              maxLength={64}
+              required
+              value={newUsername}
+              onChange={(event) => setNewUsername(event.currentTarget.value)}
+            />
+          </label>
+          <button className="primary-button" type="submit" disabled={isSavingUsername}>
+            {isSavingUsername ? "Saving…" : "Save username"}
+          </button>
+        </form>
+      </section>
+
+      {passwordError && <p className="form-message error" role="alert">{passwordError}</p>}
+      {passwordMessage && <p className="form-message success" role="status">{passwordMessage}</p>}
+      <section className="panel settings-section password-settings">
+        <h2>Change password</h2>
+        <form className="settings-password-form" onSubmit={handleAccountPasswordChange}>
+          <label>
+            Current password
+            <input
+              name="current-password"
+              type="password"
+              autoComplete="current-password"
+              required
+            />
+          </label>
+          <label>
+            New password
+            <input
+              name="new-password"
+              type="password"
+              autoComplete="new-password"
+              minLength={8}
+              required
+            />
+          </label>
+          <label>
+            Confirm new password
+            <input
+              name="confirm-password"
+              type="password"
+              autoComplete="new-password"
+              minLength={8}
+              required
+            />
+          </label>
+          <button className="primary-button" type="submit" disabled={isSavingPassword}>
+            {isSavingPassword ? "Updating…" : "Update password"}
+          </button>
+        </form>
+      </section>
+
+      <section className="panel settings-section appearance-settings">
+        <div className="appearance-intro">
+          <span
+            className={`appearance-icon${isDarkMode ? " is-dark" : ""}`}
+            aria-hidden="true"
+          >
+            {isDarkMode ? "☾" : "☀"}
+          </span>
+          <div>
+            <h2>Appearance</h2>
+            <p className="muted">
+              {isDarkMode ? "Dark theme is active." : "Light theme is active."}
+            </p>
+          </div>
+        </div>
+        <div className="appearance-option">
+          <span className={!isDarkMode ? "theme-choice-active" : undefined}>Light</span>
+          <button
+            className="theme-toggle"
+            type="button"
+            role="switch"
+            aria-label="Dark mode"
+            aria-checked={isDarkMode}
+            onClick={onToggleDarkMode}
+          >
+            <span className="theme-toggle-thumb" />
+          </button>
+          <span className={isDarkMode ? "theme-choice-active" : undefined}>Dark</span>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function UserManagementPage({
+  username,
+  accessToken,
+}: {
+  username: string;
+  accessToken: string;
+}) {
+  const [users, setUsers] = useState<User[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let isCurrent = true;
+
+    async function loadUsers() {
+      setIsLoading(true);
+      setError(null);
+      try {
+        const loadedUsers = await apiRequest<User[]>("/users", { accessToken });
+        if (isCurrent) setUsers(loadedUsers);
+      } catch (requestError) {
+        if (isCurrent) {
+          setError(requestErrorMessage(requestError, "Unable to load users."));
+        }
+      } finally {
+        if (isCurrent) setIsLoading(false);
+      }
+    }
+
+    void loadUsers();
+    return () => {
+      isCurrent = false;
+    };
+  }, [accessToken]);
+
+  async function handleAddUser(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setMessage(null);
+    setIsSaving(true);
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+    const newUsername = String(formData.get("username") ?? "").trim();
+
+    try {
+      const newUser = await apiRequest<User>("/users", {
+        method: "POST",
+        body: { username: newUsername },
+        accessToken,
+      });
+      setUsers((currentUsers) => [...currentUsers, newUser].sort((a, b) =>
+        a.username.localeCompare(b.username),
+      ));
+      form.reset();
+      setMessage(`${newUser.username} was added.`);
+    } catch (requestError) {
+      setError(requestErrorMessage(requestError, "Unable to add user."));
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function handleRemoveUser(user: User) {
+    if (user.username === username) return;
+    if (!window.confirm(`Remove ${user.username}? They will no longer be able to sign in.`)) {
+      return;
+    }
+    setError(null);
+    setMessage(null);
+
+    try {
+      await apiRequest(`/users/${user.id}`, { method: "DELETE", accessToken });
+      setUsers((currentUsers) => currentUsers.filter((item) => item.id !== user.id));
+      setMessage(`${user.username} was removed.`);
+    } catch (requestError) {
+      setError(requestErrorMessage(requestError, "Unable to remove user."));
+    }
+  }
+
+  return (
+    <div>
+      {error && <p className="form-message error" role="alert">{error}</p>}
+      {message && <p className="form-message success" role="status">{message}</p>}
+      <section className="panel settings-section user-management-panel">
+        <h2>User management</h2>
+        <div className="settings-subsection">
+          <h3>Add user</h3>
+          <form className="user-form" onSubmit={handleAddUser}>
+            <label htmlFor="new-user-username">Username</label>
+            <div className="user-entry-row">
+              <input
+                id="new-user-username"
+                name="username"
+                autoComplete="off"
+                maxLength={64}
+                required
+              />
+              <button className="primary-button" type="submit" disabled={isSaving}>
+                {isSaving ? "Adding…" : "Add user"}
+              </button>
+            </div>
+            <div className="user-entry-note">
+              <span className="field-note">(Temporary password: Password)</span>
+            </div>
+          </form>
+        </div>
+
+        <div className="settings-subsection user-list-panel">
+          <h3>Users</h3>
+          {isLoading ? (
+            <p className="empty-state">Loading users…</p>
+          ) : users.length === 0 ? (
+            <p className="empty-state">No users are available.</p>
+          ) : (
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Username</th>
+                    <th>Role</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {users.map((user) => (
+                    <tr key={user.id}>
+                      <td>{user.username}{user.username === username ? " (you)" : ""}</td>
+                      <td>Administrator</td>
+                      <td>
+                        <button
+                          className="row-action is-danger"
+                          type="button"
+                          aria-label={`Remove user ${user.username}`}
+                          disabled={user.username === username || users.length === 1}
+                          onClick={() => void handleRemoveUser(user)}
+                        >
+                          Remove
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }
@@ -617,8 +1087,9 @@ function Dashboard({
   isLoadingHosts: boolean;
   onOpenHosts: () => void;
 }) {
-  const activeHosts = hosts.filter((host) => host.is_active).length;
-  const inactiveHosts = hosts.length - activeHosts;
+  const onlineHosts = hosts.filter((host) => host.connection_status === "online").length;
+  const offlineHosts = hosts.filter((host) => host.connection_status === "offline").length;
+  const uncheckedHosts = hosts.length - onlineHosts - offlineHosts;
 
   return (
     <>
@@ -633,10 +1104,12 @@ function Dashboard({
       {hostError && <p className="form-message error" role="alert">{hostError}</p>}
       <section className="summary-grid" aria-label="Host summary">
         <article className="panel summary-card">
-          <span className="summary-label">Monitored hosts</span>
-          <strong>{isLoadingHosts ? "—" : hosts.length}</strong>
+          <span className="summary-label">Online hosts</span>
+          <strong>{isLoadingHosts ? "—" : onlineHosts}</strong>
           <span className="muted">
-            {isLoadingHosts ? "Loading host status" : `${activeHosts} active · ${inactiveHosts} inactive`}
+            {isLoadingHosts
+              ? "Checking SSH connectivity"
+              : `${onlineHosts} online · ${offlineHosts} offline${uncheckedHosts ? ` · ${uncheckedHosts} unchecked` : ""}`}
           </span>
         </article>
         <article className="panel summary-card is-placeholder">
@@ -669,7 +1142,7 @@ function Dashboard({
               <thead>
                 <tr>
                   <th>Host</th>
-                  <th>Status</th>
+                  <th>Connectivity</th>
                   <th>Started</th>
                   <th>Duration</th>
                 </tr>
@@ -706,7 +1179,7 @@ function Dashboard({
         <div className="section-heading">
           <div>
             <h2>Monitored hosts</h2>
-            <p className="muted">Registered systems and their current status.</p>
+            <p className="muted">Registered systems and their SSH connectivity.</p>
           </div>
           <button className="text-button" onClick={onOpenHosts}>View all hosts →</button>
         </div>
@@ -733,7 +1206,7 @@ function HostsPage({
   onCancelAdd,
   onRefresh,
   onEditHost,
-  onHostStatusChange,
+  onRemoveHost,
   onStartAdd,
 }: {
   hosts: Host[];
@@ -746,7 +1219,7 @@ function HostsPage({
   onCancelAdd: () => void;
   onRefresh: () => void;
   onEditHost: (host: Host) => void;
-  onHostStatusChange: (host: Host, isActive: boolean) => void;
+  onRemoveHost: (host: Host) => void;
   onStartAdd: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -857,8 +1330,10 @@ function HostsPage({
       ].some((value) => String(value ?? "").toLowerCase().includes(normalizedQuery));
     const matchesStatus =
       statusFilter === "all" ||
-      (statusFilter === "active" && host.is_active) ||
-      (statusFilter === "inactive" && !host.is_active);
+      (statusFilter === "online" && host.connection_status === "online") ||
+      (statusFilter === "offline" && host.connection_status === "offline") ||
+      (statusFilter === "unknown" &&
+        (!host.connection_status || host.connection_status === "unknown"));
 
     return matchesQuery && matchesStatus;
   });
@@ -914,14 +1389,15 @@ function HostsPage({
             />
           </label>
           <label className="host-status-filter">
-            <span>Status</span>
+            <span>Connectivity</span>
             <select
               value={statusFilter}
               onChange={(event) => setStatusFilter(event.currentTarget.value)}
             >
               <option value="all">All hosts</option>
-              <option value="active">Active</option>
-              <option value="inactive">Inactive</option>
+              <option value="online">Online</option>
+              <option value="offline">Offline</option>
+              <option value="unknown">Unknown</option>
             </select>
           </label>
         </div>
@@ -932,7 +1408,7 @@ function HostsPage({
             hosts={filteredHosts}
             pendingHostId={pendingHostId}
             onEdit={onEditHost}
-            onSetStatus={onHostStatusChange}
+            onRemove={onRemoveHost}
           />
         ) : hosts.length > 0 ? (
           <p className="empty-state">No hosts match these filters.</p>
@@ -950,20 +1426,18 @@ function OutlinePage({
   description,
   detail,
 }: {
-  layout: "collections" | "dependency-graph" | "search" | "settings";
+  layout: "collections" | "dependency-graph";
   title: string;
   description: string;
   detail: string;
 }) {
-  const isMinimal = layout === "search" || layout === "settings";
-
   return (
     <>
-      <div className={`page-heading${isMinimal ? " page-heading-minimal" : ""}`}>
+      <div className="page-heading">
         <div>
-          {!isMinimal && <p className="eyebrow">Infrastructure</p>}
+          <p className="eyebrow">Infrastructure</p>
           <h1>{title}</h1>
-          {!isMinimal && <p className="muted">{description}</p>}
+          <p className="muted">{description}</p>
         </div>
       </div>
       {layout === "collections" && (
@@ -1024,13 +1498,13 @@ export function HostTable({
   compact = false,
   pendingHostId = null,
   onEdit,
-  onSetStatus,
+  onRemove,
 }: {
   hosts: Host[];
   compact?: boolean;
   pendingHostId?: number | null;
   onEdit?: (host: Host) => void;
-  onSetStatus?: (host: Host, isActive: boolean) => void;
+  onRemove?: (host: Host) => void;
 }) {
   return (
     <div className="table-scroll">
@@ -1043,9 +1517,9 @@ export function HostTable({
             {!compact && <th>OS release</th>}
             {!compact && <th>Subnet mask</th>}
             {!compact && <th>Collection interval</th>}
-            <th>Status</th>
+            <th>Connectivity</th>
             {!compact && <th>SSH port</th>}
-            {!compact && onEdit && onSetStatus && <th>Actions</th>}
+            {!compact && onEdit && onRemove && <th>Actions</th>}
           </tr>
         </thead>
         <tbody>
@@ -1059,16 +1533,26 @@ export function HostTable({
               {!compact && <td>{host.collection_interval} sec</td>}
               <td>
                 <span
-                  className={`status-badge${host.is_active ? " is-active" : " is-inactive"}`}
+                  className={`status-badge is-${host.connection_status ?? "unknown"}`}
                   role="status"
-                  aria-label={host.is_active ? "Active" : "Inactive"}
+                  aria-label={
+                    host.connection_status === "online"
+                      ? "Online"
+                      : host.connection_status === "offline"
+                        ? "Offline"
+                        : "Unknown"
+                  }
                 >
                   <span className="status-dot" />
-                  {host.is_active ? "Active" : "Inactive"}
+                  {host.connection_status === "online"
+                    ? "Online"
+                    : host.connection_status === "offline"
+                      ? "Offline"
+                      : "Unknown"}
                 </span>
               </td>
               {!compact && <td>{host.ssh_port}</td>}
-              {!compact && onEdit && onSetStatus && (
+              {!compact && onEdit && onRemove && (
                 <td>
                   <div className="host-row-actions">
                     <button
@@ -1080,17 +1564,15 @@ export function HostTable({
                       Edit
                     </button>
                     <button
-                      className={`row-action${host.is_active ? " is-danger" : ""}`}
+                      className="row-action is-danger"
                       type="button"
                       disabled={pendingHostId === host.id}
-                      aria-label={`${host.is_active ? "Deactivate" : "Reactivate"} ${host.hostname}`}
-                      onClick={() => onSetStatus(host, !host.is_active)}
+                      aria-label={`Remove host ${host.hostname}`}
+                      onClick={() => onRemove(host)}
                     >
                       {pendingHostId === host.id
-                        ? "Saving…"
-                        : host.is_active
-                          ? "Deactivate"
-                          : "Reactivate"}
+                        ? "Removing…"
+                        : "Remove Host"}
                     </button>
                   </div>
                 </td>

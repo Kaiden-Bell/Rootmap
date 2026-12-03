@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import App, { HostTable } from "./App";
 
 afterEach(() => {
   cleanup();
+  window.localStorage.removeItem("rootmap-theme");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -20,8 +21,8 @@ const webHost: Host = {
   os_release: "20.04",
   subnet_mask: 24,
   collection_interval: 60,
-  is_active: true,
   ssh_port: 22,
+  connection_status: "online",
 };
 
 const dbHost: Host = {
@@ -30,17 +31,31 @@ const dbHost: Host = {
   hostname: "db-01",
   ip: "10.0.0.6",
   subnet_mask: null,
-  is_active: false,
+  connection_status: "offline",
 };
 
 describe("HostTable", () => {
-  it("displays a row for each host with its active status", () => {
+  it("shows host connectivity without a monitoring column", () => {
     render(<HostTable hosts={[webHost, dbHost]} />);
 
     expect(screen.getByText("web-01")).toBeTruthy();
     expect(screen.getByText("db-01")).toBeTruthy();
-    expect(screen.getByText("Active")).toBeTruthy();
-    expect(screen.getByText("Inactive")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Online" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Offline" })).toBeTruthy();
+    expect(screen.queryByRole("columnheader", { name: "Monitoring" })).toBeNull();
+    expect(screen.queryByText("Enabled")).toBeNull();
+    expect(screen.queryByText("Disabled")).toBeNull();
+  });
+
+  it("uses the action column for removing hosts instead of monitoring", async () => {
+    const user = userEvent.setup();
+    const onRemove = vi.fn();
+    render(<HostTable hosts={[webHost]} onEdit={vi.fn()} onRemove={onRemove} />);
+
+    await user.click(screen.getByRole("button", { name: "Remove host web-01" }));
+
+    expect(onRemove).toHaveBeenCalledWith(webHost);
+    expect(screen.queryByRole("button", { name: /Enable monitoring/ })).toBeNull();
   });
 });
 
@@ -62,6 +77,115 @@ describe("host management", () => {
     await user.click(screen.getByRole("button", { name: "Hosts" }));
     await screen.findByRole("heading", { name: "Hosts" });
   }
+
+  it("revokes the server session before signing out", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin", must_change_password: false, access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ message: "Signed out." }) });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await signIn(user);
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("heading", { name: "Welcome to RootMap" })).toBeTruthy();
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer admin-session" },
+    });
+  });
+
+  it("reports a sign-out failure and keeps the session available to retry", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin", must_change_password: false, access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await signIn(user);
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("Unable to reach the RootMap API. Check the backend connection.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+  });
+
+  it("ignores a host refresh started before a successful deletion", async () => {
+    const user = userEvent.setup();
+    const intervalSpy = vi.spyOn(window, "setInterval");
+    let resolveRefresh!: (response: { ok: boolean; json: () => Promise<Host[]> }) => void;
+    const pendingRefresh = new Promise<{ ok: boolean; json: () => Promise<Host[]> }>(
+      (resolve) => { resolveRefresh = resolve; },
+    );
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin", must_change_password: false, access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockReturnValueOnce(pendingRefresh)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ message: "Host removed." }) });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    render(<App />);
+
+    await openHosts(user);
+    const refresh = intervalSpy.mock.calls.find(([, delay]) => delay === 30_000)?.[0];
+    if (typeof refresh !== "function") throw new Error("Host refresh interval not found.");
+    act(() => refresh());
+    await user.click(screen.getByRole("button", { name: "Remove host web-01" }));
+    expect(screen.queryByText("web-01")).toBeNull();
+    await act(async () => {
+      resolveRefresh({ ok: true, json: async () => [webHost] });
+      await pendingRefresh;
+    });
+    expect(screen.queryByText("web-01")).toBeNull();
+  });
+
+  it("does not start overlapping periodic host refreshes", async () => {
+    const user = userEvent.setup();
+    const intervalSpy = vi.spyOn(window, "setInterval");
+    let resolveHosts!: (response: { ok: boolean; json: () => Promise<Host[]> }) => void;
+    const pendingHosts = new Promise<{ ok: boolean; json: () => Promise<Host[]> }>(
+      (resolve) => { resolveHosts = resolve; },
+    );
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin", must_change_password: false, access_token: "admin-session",
+        }),
+      })
+      .mockReturnValueOnce(pendingHosts)
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await signIn(user);
+    const refresh = intervalSpy.mock.calls.find(([, delay]) => delay === 30_000)?.[0];
+    if (typeof refresh !== "function") throw new Error("Host refresh interval not found.");
+    act(() => { refresh(); refresh(); });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveHosts({ ok: true, json: async () => [webHost] });
+      await pendingHosts;
+    });
+    await act(async () => { refresh(); });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 
   it("shows dashboard placeholders and starts the breadcrumb with the current page", async () => {
     const user = userEvent.setup();
@@ -89,37 +213,237 @@ describe("host management", () => {
     expect(breadcrumb.parentElement?.textContent).toBe("Dashboard");
   });
 
-  it("keeps the Search and Settings pages clear apart from their titles", async () => {
+  it("shows account, appearance, and user settings without a Search page", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ username: "admin", must_change_password: false }),
+        json: async () => ({
+          username: "admin",
+          must_change_password: false,
+          access_token: "admin-session",
+        }),
       })
-      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] });
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [{ id: 1, username: "admin" }],
+      });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
     await signIn(user);
-    await user.click(screen.getByRole("button", { name: "Search" }));
-
-    expect(screen.getByRole("heading", { name: "Search" })).toBeTruthy();
-    expect(screen.queryByText("Search infrastructure")).toBeNull();
-    expect(
-      screen.queryByText("Search will be available when service and dependency data is collected."),
-    ).toBeNull();
-    expect(screen.getByText("Search", { selector: ".breadcrumb span" }).parentElement?.textContent)
-      .toBe("Search");
+    expect(screen.queryByRole("button", { name: "Search" })).toBeNull();
+    expect(screen.queryByText("RootMap · Local environment")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Settings" }));
 
     expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
-    expect(screen.queryByText("Environment")).toBeNull();
-    expect(screen.queryByText("Account")).toBeNull();
-    expect(screen.queryByText("Collection preferences")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Account" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Change password" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Appearance" })).toBeTruthy();
+    expect(screen.getByText("Light theme is active.")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "User management" })).toBeNull();
+    expect(screen.queryByText("admin (you)")).toBeNull();
+    expect(screen.getByRole("button", { name: "User management" })).toBeTruthy();
+
+    await user.click(screen.getByRole("switch", { name: "Dark mode" }));
+    expect(screen.getByRole("switch", { name: "Dark mode" }).getAttribute("aria-checked"))
+      .toBe("true");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(screen.getByText("Dark theme is active.")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "User management" }));
+    expect(screen.getByRole("heading", { name: "User management" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Add user" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Users" })).toBeTruthy();
+    expect(await screen.findByText("admin (you)")).toBeTruthy();
+    expect(screen.getByText("(Temporary password: Password)")).toBeTruthy();
+    expect(screen.queryByText(/New users are administrators/)).toBeNull();
+    expect(screen.queryByText("All accounts currently have administrator access.")).toBeNull();
     expect(
-      screen.queryByText("Manage your RootMap environment and collection preferences."),
-    ).toBeNull();
+      (screen.getByRole("button", { name: "Remove user admin" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/users", {
+      method: "GET",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer admin-session",
+      },
+    });
+  });
+
+  it("adds a user with the default password and removes that user", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin",
+          must_change_password: false,
+          access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [{ id: 1, username: "admin" }],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 2, username: "teammate" }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ message: "User removed." }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    render(<App />);
+
+    await signIn(user);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: "User management" }));
+    await screen.findByText("admin (you)");
+    await user.type(screen.getByLabelText("Username"), "teammate");
+    await user.click(screen.getByRole("button", { name: "Add user" }));
+
+    expect(await screen.findByText("teammate", { selector: "td" })).toBeTruthy();
+    expect((await screen.findByRole("status")).textContent).toContain("teammate was added.");
+    expect(fetchMock).toHaveBeenNthCalledWith(4, "/api/users", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer admin-session",
+      },
+      body: JSON.stringify({ username: "teammate" }),
+    });
+
+    await user.click(screen.getByRole("button", { name: "Remove user teammate" }));
+
+    expect(screen.queryByText("teammate", { selector: "td" })).toBeNull();
+    expect((await screen.findByRole("status")).textContent).toContain("teammate was removed.");
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/users/2", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer admin-session",
+      },
+    });
+  });
+
+  it("requires matching password entries before submitting a password change", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        username: "admin",
+        must_change_password: true,
+        access_token: "admin-session",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await user.type(screen.getByLabelText("Username"), "admin");
+    await user.type(screen.getByLabelText("Password"), "password");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("heading", { name: "Update password" });
+    await user.type(screen.getByLabelText("New password"), "new-password");
+    await user.type(screen.getByLabelText("Confirm new password"), "different-password");
+    await user.click(screen.getByRole("button", { name: "Update password" }));
+
+    expect(await screen.findByText("Passwords do not match.")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a user change only their own username", async () => {
+    const user = userEvent.setup();
+    const confirmMock = vi.fn()
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin",
+          must_change_password: false,
+          access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 1, username: "root-admin" }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("confirm", confirmMock);
+    render(<App />);
+
+    await signIn(user);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const usernameInput = screen.getByLabelText("Edit username");
+    await user.clear(usernameInput);
+    await user.type(usernameInput, "root-admin");
+    await user.click(screen.getByRole("button", { name: "Save username" }));
+
+    expect(confirmMock).toHaveBeenNthCalledWith(
+      1,
+      'Change your username from "admin" to "root-admin"?',
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await user.click(screen.getByRole("button", { name: "Save username" }));
+
+    expect(screen.getByText("root-admin", { selector: ".account-menu span" })).toBeTruthy();
+    expect(await screen.findByText("Your username was updated.")).toBeTruthy();
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/users/me", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer admin-session",
+      },
+      body: JSON.stringify({ username: "root-admin" }),
+    });
+  });
+
+  it("lets a user change their password with their current password and matching new entries", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin",
+          must_change_password: false,
+          access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ message: "Password changed." }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await signIn(user);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.type(screen.getByLabelText("Current password"), "old-password");
+    await user.type(screen.getByLabelText("New password"), "new-password");
+    await user.type(screen.getByLabelText("Confirm new password"), "new-password");
+    await user.click(screen.getByRole("button", { name: "Update password" }));
+
+    expect(await screen.findByText("Your password was updated.")).toBeTruthy();
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: "admin",
+        current_password: "old-password",
+        new_password: "new-password",
+      }),
+    });
   });
 
   it("shows a connection error when sign-in cannot reach the API", async () => {
@@ -218,12 +542,63 @@ describe("host management", () => {
     });
   });
 
+  it("asks for confirmation before deleting a host and its stored data", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin",
+          must_change_password: false,
+          access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ message: "Host removed." }),
+      });
+    const confirmMock = vi.fn()
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("confirm", confirmMock);
+    render(<App />);
+
+    await openHosts(user);
+    await user.click(screen.getByRole("button", { name: "Remove host web-01" }));
+
+    expect(confirmMock).toHaveBeenCalledWith(
+      "Are you sure you want to delete web-01?\n\n" +
+        "All stored data pertaining to this host will be permanently deleted, " +
+        "including its scans, services, dependencies, evidence, and host tokens. " +
+        "This action cannot be undone.",
+    );
+    expect(screen.getByText("web-01")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await user.click(screen.getByRole("button", { name: "Remove host web-01" }));
+
+    expect(screen.queryByText("web-01")).toBeNull();
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer admin-session",
+      },
+    });
+  });
+
   it("filters hosts and exports only the visible rows", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ username: "admin", must_change_password: false }),
+        json: async () => ({
+          username: "admin",
+          must_change_password: false,
+          access_token: "admin-session",
+        }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost, dbHost] });
     const createObjectURL = vi.fn((_file: Blob) => "blob:rootmap-hosts");
@@ -248,7 +623,7 @@ describe("host management", () => {
     expect(screen.getByText("db-01")).toBeTruthy();
     expect(screen.queryByText("web-01")).toBeNull();
     await user.clear(search);
-    await user.selectOptions(screen.getByLabelText("Status"), "inactive");
+    await user.selectOptions(screen.getByLabelText("Connectivity"), "offline");
 
     expect(screen.getByText("db-01")).toBeTruthy();
     expect(screen.queryByText("web-01")).toBeNull();
@@ -257,6 +632,7 @@ describe("host management", () => {
     const csv = await createObjectURL.mock.calls[0][0].text();
     expect(csv).toContain("db-01");
     expect(csv).not.toContain("web-01");
+    expect(csv).not.toContain("Monitoring");
   });
 
   it("prioritizes an exact hostname over matches in other host fields", async () => {
@@ -315,71 +691,22 @@ describe("host management", () => {
     });
   });
 
-  it("deactivates a host without removing it from the list", async () => {
-    const user = userEvent.setup();
-    const inactiveHost = { ...webHost, is_active: false };
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ username: "admin", must_change_password: false }),
-      })
-      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
-      .mockResolvedValueOnce({ ok: true, json: async () => inactiveHost });
-    vi.stubGlobal("fetch", fetchMock);
-    vi.stubGlobal("confirm", vi.fn(() => true));
-    render(<App />);
-
-    await openHosts(user);
-    await screen.findByText("web-01");
-    await user.click(screen.getByRole("button", { name: "Deactivate web-01" }));
-
-    expect(await screen.findByRole("status", { name: "Inactive" })).toBeTruthy();
-    expect(screen.getByText("web-01")).toBeTruthy();
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1/status", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ is_active: false }),
-    });
-  });
-
-  it("reactivates an inactive host", async () => {
-    const user = userEvent.setup();
-    const inactiveHost = { ...webHost, is_active: false };
-    const activeHost = { ...webHost, is_active: true };
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ username: "admin", must_change_password: false }),
-      })
-      .mockResolvedValueOnce({ ok: true, json: async () => [inactiveHost] })
-      .mockResolvedValueOnce({ ok: true, json: async () => activeHost });
-    vi.stubGlobal("fetch", fetchMock);
-    render(<App />);
-
-    await openHosts(user);
-    await screen.findByText("web-01");
-    await user.click(screen.getByRole("button", { name: "Reactivate web-01" }));
-
-    expect(await screen.findByRole("status", { name: "Active" })).toBeTruthy();
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1/status", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ is_active: true }),
-    });
-  });
-
-  it("shows host status errors and clears the pending state", async () => {
+  it("keeps a host when removal fails and clears the pending state", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ username: "admin", must_change_password: false }),
+        json: async () => ({
+          username: "admin",
+          must_change_password: false,
+          access_token: "admin-session",
+        }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
       .mockResolvedValueOnce({
         ok: false,
         status: 500,
-        json: async () => ({ detail: "Host status could not be updated." }),
+        json: async () => ({ detail: "Host could not be removed." }),
       });
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("confirm", vi.fn(() => true));
@@ -387,11 +714,12 @@ describe("host management", () => {
 
     await openHosts(user);
     await screen.findByText("web-01");
-    await user.click(screen.getByRole("button", { name: "Deactivate web-01" }));
+    await user.click(screen.getByRole("button", { name: "Remove host web-01" }));
 
-    expect(await screen.findByText("Host status could not be updated.")).toBeTruthy();
+    expect(await screen.findByText("Host could not be removed.")).toBeTruthy();
+    expect(screen.getByText("web-01")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Deactivate web-01" }).hasAttribute("disabled"),
+      screen.getByRole("button", { name: "Remove host web-01" }).hasAttribute("disabled"),
     ).toBe(false);
   });
 
