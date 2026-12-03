@@ -47,13 +47,23 @@ def _generate(path: Path) -> None:
     _write_private(pub_path, public + f" {KEY_COMMENT}\n".encode(), 0o644)
 
 def load_or_create_server_key(path: Path | None = None) -> paramiko.PKey:
-    """Load the server key, generating an Ed25519 key on first use.
+    """Load the server key, generating an Ed25519 key on first use."""
+    path = path or server_key_path()
+    if not path.exists():
+        _generate(path)
+    return load_server_key(path)
+
+def load_server_key(path: Path | None = None) -> paramiko.PKey:
+    """Load the server key, which install_backend.sh creates. Never generates one:
+    a new key wouldn't be installed on any host.
 
     Refuses a key file that other users can read, like OpenSSH does.
     """
     path = path or server_key_path()
     if not path.exists():
-        _generate(path)
+        raise ServerKeyError(
+            f"No RootMap SSH key at {path}. Run backend/install_backend.sh to create it."
+        )
     if path.stat().st_mode & 0o077:
         raise ServerKeyError(f"{path} is accessible by other users; chmod 600 it.")
     try:

@@ -9,6 +9,14 @@ import pytest
 from src.auth import ssh_keys
 
 
+def test_loading_a_missing_key_does_not_create_one(tmp_path):
+    path = tmp_path / "id_ed25519"
+
+    with pytest.raises(ssh_keys.ServerKeyError, match="install_backend.sh"):
+        ssh_keys.load_server_key(path)
+    assert not path.exists()
+
+
 def test_key_is_created_private_and_reused(tmp_path):
     path = tmp_path / "keys" / "id_ed25519"
 

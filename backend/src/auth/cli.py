@@ -1,40 +1,38 @@
 """Admin CLI for host tokens. Run on the server, from backend/.
 
 Commands:
-    grant   first-time setup for a host. Asks for the password of an existing
-            sudo account on the host (used once, never stored), adds the
-            server's SSH key to that account and installs a token. Fails if
-            the host already has an active token.
-    rotate  replaces the host's token, logging in with the server's SSH key (no
-            password). The old token keeps working until the new one is
-            installed and verified, then it's revoked.
+    grant   first-time setup for a host: logs in with the server's SSH key,
+            creates the token directory and installs a token. Fails if the
+            host already has an active token.
+    rotate  replaces the host's token. The old token keeps working until the
+            new one is installed and verified, then it's revoked.
     revoke  revokes every token for the host. Nothing is installed on the host,
             so the host's copy stops working once revoked.
 
 Options:
     --host-id      the hosts.host_id row to act on (required, all commands)
-    --ssh-user     grant: existing sudo account on the host (required)
-    --key          grant: log in with this private key instead of the password
-                   (the prompt is then only for sudo; leave empty for NOPASSWD)
+    --ssh-user     grant: account the key logs in as (default root; any other
+                   account needs passwordless sudo)
     --token-path   grant/rotate: where the token is written on the host
                    (default /etc/rootmap/token)
 
 Environment:
     ROOTMAP_SSH_KEY   the server's private key (default ~/.config/rootmap/id_ed25519),
-                      generated on first grant.
+                      created by install_backend.sh.
 
-The host's SSH key must already be in the server's known_hosts, e.g.
-    ssh-keyscan -p 22 10.0.0.22 >> ~/.ssh/known_hosts   (then check the fingerprint)
+Before grant, SSH access must already work (install_backend.sh prints the steps):
+the server's public key is in the user's ~/.ssh/authorized_keys on the host, and
+the host is in the server's known_hosts, e.g. after
+    ssh -i ~/.config/rootmap/id_ed25519 root@10.0.0.22 true   (answer "yes")
 
 Examples (run from backend/):
-    uv run python -m src.auth.cli grant  --host-id 1 --ssh-user admin
+    uv run python -m src.auth.cli grant  --host-id 1
     uv run python -m src.auth.cli rotate --host-id 1
     uv run python -m src.auth.cli revoke --host-id 1
 
 """
 
 import argparse
-import getpass
 import sys
 from src.auth.auth import revoke_host_tokens
 from src.auth.provision import (
@@ -62,8 +60,8 @@ def build_parser() -> argparse.ArgumentParser:
             continue
         p.add_argument("--token-path", default=DEFAULT_TOKEN_PATH, help="where the token lands on the host")
         if name == "grant":
-            p.add_argument("--ssh-user", required=True, help="existing sudo account on the host")
-            p.add_argument("--key", dest="key_filename", help="log in with this key instead of the password")
+            p.add_argument("--ssh-user", default="root",
+                           help="account the key logs in as (default root)")
     return parser
 
 
@@ -83,27 +81,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "rotate":
                 rotate_host_token(connection, args.host_id, spec=spec)
             else:
-                if args.key_filename and args.ssh_user == "root":
-                    password = ""
-                else:
-                    prompt = (
-                        f"sudo password for {args.ssh_user} (empty if NOPASSWD): "
-                        if args.key_filename
-                        else f"Password for {args.ssh_user} (used once, not stored): "
-                    )
-                    password = getpass.getpass(prompt)
-                provision_host(
-                    connection,
-                    args.host_id,
-                    ssh_user=args.ssh_user,
-                    password=password,
-                    key_filename=args.key_filename,
-                    spec=spec,
-                )
+                provision_host(connection, args.host_id, ssh_user=args.ssh_user, spec=spec)
     except ProvisionError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    except (KeyboardInterrupt, EOFError):
+    except KeyboardInterrupt:
         print("\naborted; nothing was changed.", file=sys.stderr)
         return 1
 

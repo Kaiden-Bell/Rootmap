@@ -33,19 +33,21 @@ backend's environment to change it.
 
 ## CLI alternative
 
-The same token operations are available on the server, from `backend/`. Unlike
-the dashboard, `grant` can use a non-root sudo account and its password:
+The same token operations are available on the server, from `backend/`. SSH
+access must already work, exactly as for the dashboard. Unlike the dashboard,
+`grant` can log in as a non-root account, if it has passwordless sudo and the
+RootMap key is in its `~/.ssh/authorized_keys`:
 
 ```sh
 cd backend
-uv run python -m src.auth.cli grant  --host-id 1 --ssh-user admin  # prompts for the password
-uv run python -m src.auth.cli grant  --host-id 1 --ssh-user root --key /root/.config/rootmap/id_ed25519
-uv run python -m src.auth.cli rotate --host-id 1                   # no password
+uv run python -m src.auth.cli grant  --host-id 1                   # as root
+uv run python -m src.auth.cli grant  --host-id 1 --ssh-user admin  # needs passwordless sudo
+uv run python -m src.auth.cli rotate --host-id 1
 uv run python -m src.auth.cli revoke --host-id 1
 ```
 
 - The server key lives at `ROOTMAP_SSH_KEY` (default `~/.config/rootmap/id_ed25519`).
-  If it's missing, it's generated on first use. Don't commit it.
+  `install_backend.sh` creates it; provisioning never generates one. Don't commit it.
 - **Collect now** only works for hosts provisioned as root, because the
   collector runs from root's install.
 
@@ -79,10 +81,11 @@ uv run python -m src.auth.cli revoke --host-id 1
 | Message | Meaning |
 | --- | --- |
 | `SSH connection ... failed: Server ... not found in known_hosts` | Run `ssh -i /root/.config/rootmap/id_ed25519 root@<host_ip> true` on the server first. |
-| `SSH login as root@X was rejected. Add the RootMap public key ...` | The server's public key isn't in root's `~/.ssh/authorized_keys` on the host. |
+| `SSH login as root@X was rejected. Add the RootMap public key ...` | The server's public key isn't in that user's `~/.ssh/authorized_keys` on the host. |
+| `No RootMap SSH key at ... Run backend/install_backend.sh` | The server has no key yet. Run `install_backend.sh`, then install the printed key on the host. |
 | `rootmap-collect was not found on X` | Run `client/install_client.sh` on the host. |
 | `Host N has no token yet. Provision a token first.` | **Collect now** on a host that was never provisioned. |
 | `Remote command failed (exit 1): error: ...` | The collector ran but failed; the text after `error:` is its own message. |
-| `sudo failed for admin` (CLI) | Wrong password, or the account isn't in sudoers. Nothing was installed. |
+| `admin on X needs passwordless sudo to create /etc/rootmap` (CLI) | A non-root `--ssh-user` without NOPASSWD sudo. Use root, or allow it in sudoers. Nothing was installed. |
 | `has not been set up yet. Run grant first.` (CLI) | `rotate` on a host that was never granted. |
 | `already has an active token. Use rotate instead.` (CLI) | The host is already set up. |

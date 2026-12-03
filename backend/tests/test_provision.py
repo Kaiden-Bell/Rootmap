@@ -23,8 +23,6 @@ from src.auth.provision import (
     rotate_host_token,
 )
 
-PASSWORD = "hunter2-admin-pw"
-
 
 @pytest.fixture
 def server_key(tmp_path):
@@ -37,7 +35,6 @@ class FakeSSHClient:
     fail_sudo = False
     fail_install = False
     fail_key_login = False
-    fail_root_password = False
     corrupt_hash = False
     hang_collect = False
     collect_status = 0
@@ -48,7 +45,6 @@ class FakeSSHClient:
     commands: list[str] = []
     stdin: list[bytes] = []      # everything sent on stdin, in order
     tokens: list[bytes] = []     # what the token-install command received
-    authorized_keys: list[str] = []
 
     def load_system_host_keys(self):
         FakeSSHClient.loaded_system_keys = True
@@ -58,10 +54,7 @@ class FakeSSHClient:
 
     def connect(self, hostname, **kwargs):
         FakeSSHClient.connects.append({"hostname": hostname, **kwargs})
-        if "pkey" in kwargs and FakeSSHClient.fail_key_login:
-            raise paramiko.AuthenticationException("denied")
-        if (kwargs.get("username") == "root" and "password" in kwargs
-                and FakeSSHClient.fail_root_password):
+        if FakeSSHClient.fail_key_login:
             raise paramiko.AuthenticationException("denied")
 
     def get_transport(self):
@@ -78,8 +71,6 @@ class FakeSSHClient:
                                  err=b"Sorry, try again.")
         if command.startswith("install -d"):
             return self._session(0)
-        if command.startswith("umask 077 && mkdir -p ~/.ssh"):
-            return self._session(0, on_stdin=self._add_key)
         if command.startswith("umask 077 && cat"):
             status = 1 if FakeSSHClient.fail_install else 0
             return self._session(status, on_stdin=FakeSSHClient.tokens.append,
@@ -89,12 +80,6 @@ class FakeSSHClient:
             digest = "0" * 64 if FakeSSHClient.corrupt_hash else hashlib.sha256(content).hexdigest()
             return self._session(0, out=f"{digest}\n".encode())
         raise AssertionError(f"unexpected command: {command}")
-
-    @staticmethod
-    def _add_key(data: bytes):
-        line = data.decode()
-        if line not in FakeSSHClient.authorized_keys:
-            FakeSSHClient.authorized_keys.append(line)
 
     @staticmethod
     def _session(status, on_stdin=None, out=b"", err=b"", finished=True):
@@ -151,7 +136,6 @@ def fake_ssh(monkeypatch):
     FakeSSHClient.fail_sudo = False
     FakeSSHClient.fail_install = False
     FakeSSHClient.fail_key_login = False
-    FakeSSHClient.fail_root_password = False
     FakeSSHClient.corrupt_hash = False
     FakeSSHClient.hang_collect = False
     FakeSSHClient.collect_status = 0
@@ -162,7 +146,6 @@ def fake_ssh(monkeypatch):
     FakeSSHClient.commands = []
     FakeSSHClient.stdin = []
     FakeSSHClient.tokens = []
-    FakeSSHClient.authorized_keys = []
     monkeypatch.setattr(prov.paramiko, "SSHClient", FakeSSHClient)
     return FakeSSHClient
 
@@ -193,49 +176,39 @@ def ssh_username(conn, host_id):
 
 def grant(conn, host_id, server_key, **kw):
     kw.setdefault("ssh_user", "admin")
-    kw.setdefault("password", PASSWORD)
     provision_host(conn, host_id, server_key=server_key, **kw)
 
 
 # --- SSH safety (no DB) ------------------------------------------------------
 
 
-def test_host_keys_are_checked_and_unknown_keys_rejected(fake_ssh):
-    prov._connect(SSHTarget("10.0.0.5", 22, "admin", password=PASSWORD))
+def test_host_keys_are_checked_and_unknown_keys_rejected(fake_ssh, server_key):
+    prov._connect(SSHTarget("10.0.0.5", 22, "admin", pkey=server_key))
 
     assert fake_ssh.loaded_system_keys is True
     assert isinstance(fake_ssh.policy, paramiko.RejectPolicy)
     assert not isinstance(fake_ssh.policy, paramiko.AutoAddPolicy)
 
 
-def test_key_file_login_uses_only_that_key(fake_ssh):
-    prov._connect(SSHTarget("10.0.0.5", 22, "admin", key_filename="/root/.ssh/id_ed25519"))
-
-    kwargs = fake_ssh.connects[0]
-    assert kwargs["key_filename"] == "/root/.ssh/id_ed25519"
-    assert kwargs["look_for_keys"] is False and kwargs["allow_agent"] is False
-
-
-def test_password_login_ignores_local_keys_and_agent(fake_ssh):
-    prov._connect(SSHTarget("10.0.0.5", 22, "admin", password=PASSWORD))
-
-    kwargs = fake_ssh.connects[0]
-    assert kwargs["password"] == PASSWORD
-    assert kwargs["look_for_keys"] is False and kwargs["allow_agent"] is False
-
-
-def test_key_login_sends_no_password(fake_ssh, server_key):
+def test_login_uses_only_the_rootmap_key(fake_ssh, server_key):
     prov._connect(SSHTarget("10.0.0.5", 22, "admin", pkey=server_key))
 
     kwargs = fake_ssh.connects[0]
     assert kwargs["pkey"] is server_key
-    assert "password" not in kwargs
+    assert kwargs["look_for_keys"] is False and kwargs["allow_agent"] is False
+    assert "password" not in kwargs and "key_filename" not in kwargs
 
 
-def test_target_repr_hides_password_and_key(server_key):
-    text = repr(SSHTarget("10.0.0.5", 22, "admin", password=PASSWORD, pkey=server_key))
+def test_rejected_login_says_where_the_key_goes(fake_ssh, server_key):
+    fake_ssh.fail_key_login = True
 
-    assert PASSWORD not in text
+    with pytest.raises(prov.SSHAuthError, match="admin's ~/.ssh/authorized_keys"):
+        prov._connect(SSHTarget("10.0.0.5", 22, "admin", pkey=server_key))
+
+
+def test_target_repr_hides_the_key(server_key):
+    text = repr(SSHTarget("10.0.0.5", 22, "admin", pkey=server_key))
+
     assert server_key.get_base64() not in text
 
 
@@ -247,15 +220,14 @@ def test_install_command_is_atomic_and_private():
     assert cmd.endswith("mv /etc/rootmap/token.tmp /etc/rootmap/token")
 
 
-def test_token_dir_is_created_with_sudo_and_owned_by_the_ssh_user():
-    assert _token_dir_command("admin", InstallSpec(), PASSWORD) == (
-        "sudo -S -k -p '' install -d -m 700 -o admin /etc/rootmap"
+def test_token_dir_is_created_with_passwordless_sudo_and_owned_by_the_ssh_user():
+    assert _token_dir_command("admin", InstallSpec()) == (
+        "sudo -n install -d -m 700 -o admin /etc/rootmap"
     )
-    assert _token_dir_command("admin", InstallSpec(), None).startswith("sudo -n install")
 
 
 def test_root_creates_token_dir_without_sudo():
-    assert _token_dir_command("root", InstallSpec(), PASSWORD) == (
+    assert _token_dir_command("root", InstallSpec()) == (
         "install -d -m 700 -o root /etc/rootmap"
     )
 
@@ -287,27 +259,16 @@ def test_grant_installs_token_and_stores_only_its_hash(db, fake_ssh, server_key)
 
 
 @pytest.mark.db
-def test_grant_adds_server_key_and_records_ssh_user(db, fake_ssh, server_key):
+def test_grant_logs_in_once_with_the_server_key_and_records_ssh_user(db, fake_ssh, server_key):
     host_id = add_host(db)
 
     grant(db, host_id, server_key)
 
-    assert fake_ssh.authorized_keys == [ssh_keys.public_key_line(server_key)]
+    (conn,) = fake_ssh.connects
+    assert conn["username"] == "admin" and conn["pkey"] is server_key
+    assert fake_ssh.commands[0] == "sudo -n install -d -m 700 -o admin /etc/rootmap"
+    assert not any("authorized_keys" in cmd for cmd in fake_ssh.commands)
     assert ssh_username(db, host_id) == "admin"
-    admin, key_check = fake_ssh.connects
-    assert admin["password"] == PASSWORD
-    assert key_check["pkey"] is server_key and "password" not in key_check
-
-
-@pytest.mark.db
-def test_password_only_travels_as_sudo_stdin(db, fake_ssh, server_key):
-    host_id = add_host(db)
-
-    grant(db, host_id, server_key)
-
-    assert all(PASSWORD not in cmd for cmd in fake_ssh.commands)
-    assert fake_ssh.stdin[0] == f"{PASSWORD}\n".encode()  # the sudo call
-    assert all(PASSWORD.encode() not in data for data in fake_ssh.stdin[1:])
 
 
 @pytest.mark.db
@@ -315,11 +276,10 @@ def test_sudo_failure_stops_before_anything_is_installed(db, fake_ssh, server_ke
     host_id = add_host(db)
     fake_ssh.fail_sudo = True
 
-    with pytest.raises(ProvisionError, match="sudo failed") as err:
+    with pytest.raises(ProvisionError, match="admin on 10.0.0.5 needs passwordless sudo"):
         grant(db, host_id, server_key)
 
-    assert PASSWORD not in str(err.value)
-    assert fake_ssh.authorized_keys == [] and fake_ssh.tokens == []
+    assert fake_ssh.tokens == []
     assert token_count(db, host_id) == 0
     assert ssh_username(db, host_id) is None
 
@@ -351,47 +311,34 @@ def test_failed_key_login_rolls_back(db, fake_ssh, server_key):
     host_id = add_host(db)
     fake_ssh.fail_key_login = True
 
-    with pytest.raises(ProvisionError, match="rejected"):
+    with pytest.raises(ProvisionError, match="was rejected. Add the RootMap public key"):
         grant(db, host_id, server_key)
 
+    assert fake_ssh.commands == []
     assert token_count(db, host_id) == 0
     assert ssh_username(db, host_id) is None
 
 
 @pytest.mark.db
-def test_admin_key_login_with_nopasswd_sudo(db, fake_ssh, server_key):
+def test_root_grant_skips_sudo(db, fake_ssh, server_key):
     host_id = add_host(db)
 
-    grant(db, host_id, server_key, password="", key_filename="/home/admin/.ssh/id_ed25519")
+    provision_host(db, host_id, server_key=server_key)  # ssh_user defaults to root
 
-    admin = fake_ssh.connects[0]
-    assert admin["key_filename"] == "/home/admin/.ssh/id_ed25519"
-    assert "password" not in admin
-    assert fake_ssh.commands[0].startswith("sudo -n ")
-
-
-@pytest.mark.db
-def test_root_key_grant_skips_sudo_and_sends_no_password(db, fake_ssh, server_key):
-    host_id = add_host(db)
-
-    grant(db, host_id, server_key, ssh_user="root", password=PASSWORD,
-          key_filename="/root/.ssh/id_ed25519")
-
-    assert fake_ssh.commands[0].startswith("install -d ")
-    assert all(PASSWORD.encode() not in data for data in fake_ssh.stdin)
+    assert fake_ssh.commands[0] == "install -d -m 700 -o root /etc/rootmap"
     assert ssh_username(db, host_id) == "root"
 
 
 @pytest.mark.db
-def test_rejected_root_password_login_explains_permitrootlogin(db, fake_ssh, server_key):
+def test_missing_server_key_is_a_clear_error(db, fake_ssh, tmp_path, monkeypatch):
+    monkeypatch.setenv("ROOTMAP_SSH_KEY", str(tmp_path / "missing"))
     host_id = add_host(db)
-    fake_ssh.fail_root_password = True
 
-    with pytest.raises(ProvisionError, match="PermitRootLogin") as err:
-        grant(db, host_id, server_key, ssh_user="root")
+    with pytest.raises(ProvisionError, match="install_backend.sh"):
+        provision_host(db, host_id)
 
-    assert PASSWORD not in str(err.value)
-    assert token_count(db, host_id) == 0
+    assert not (tmp_path / "missing").exists()  # not generated on the fly
+    assert fake_ssh.connects == []
 
 
 @pytest.mark.db
