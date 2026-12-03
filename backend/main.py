@@ -6,7 +6,8 @@ from typing import Annotated
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from src.auth import get_current_client, revoke_host_tokens
+from src.auth import get_current_client, revoke_host_tokens, ssh_keys
+from src.auth.provision import ProvisionError, collect_host, provision_or_rotate
 from src.db import get_connection
 from src.db.init_db import init_db
 from src.models.models import ClientIdentity, ReportCreated, SystemReport
@@ -315,11 +316,9 @@ async def update_host(
 
 
 # Activate or deactivate a host. Deactivating revokes its tokens, so turning it
-# back on doesn't revive the old token; run `cli rotate` to issue a new one.
+# back on doesn't revive the old token; click "Rotate token" to issue a new one.
 @app.patch("/api/hosts/{host_id}/status")
-async def update_host_status(
-    host_id: int, host_status: HostStatusInput
-) -> dict[str, int | str | bool | None]:
+async def update_host_status(host_id: int, host_status: HostStatusInput) -> dict[str, int | str | bool | None]:
     with connect_to_database() as connection:
         row = connection.execute(
             f"""
@@ -343,10 +342,53 @@ async def update_host_status(
     return dict(row)
 
 
+# The server's SSH public key, for the admin to install on each host by hand.
+@app.get("/api/ssh-key")
+def get_ssh_key() -> dict[str, str]:
+    try:
+        key = ssh_keys.load_server_key()
+    except ssh_keys.ServerKeyError as error:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(error)
+        ) from error
+    return {
+        "public_key": ssh_keys.public_key_line(key),
+        "fingerprint": ssh_keys.fingerprint(key),
+        "path": str(ssh_keys.server_key_path()),
+    }
+
+
+# Install a token on the host over SSH (grant the first time, rotate after).
+# Plain `def` so the blocking SSH work runs in the threadpool.
+@app.post("/api/hosts/{host_id}/token")
+def provision_host_token(host_id: int) -> dict[str, int | str | bool | None]:
+    with connect_to_database() as connection:
+        try:
+            provision_or_rotate(connection, host_id)
+        except ProvisionError as error:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)
+            ) from error
+        row = connection.execute(
+            f"SELECT {HOST_COLUMNS} FROM hosts WHERE host_id = %s", (host_id,)
+        ).fetchone()
+    return dict(row)
+
+
+# Run the collector on the host over SSH; it reports back with its own token.
+@app.post("/api/hosts/{host_id}/collect")
+def collect_host_now(host_id: int) -> dict[str, int | str | None]:
+    with connect_to_database() as connection:
+        try:
+            return collect_host(connection, host_id)
+        except ProvisionError as error:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)
+            ) from error
+
 def _host_conflict_message(error: psycopg.errors.UniqueViolation) -> str:
     constraint = error.diag.constraint_name or ""
-    if "host_name" in constraint:
-        return "A host with this hostname is already registered."
-    if "host_ip" in constraint:
-        return "A host with this IP address is already registered."
+    if "host_name" in constraint: return "A host with this hostname is already registered."
+    if "host_ip" in constraint: return "A host with this IP address is already registered."
+    
     return "A host with this hostname or IP address is already registered."

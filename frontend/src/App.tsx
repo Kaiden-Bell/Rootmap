@@ -21,6 +21,19 @@ type Host = {
   ssh_port: number;
 };
 
+type SshKey = {
+  public_key: string;
+  fingerprint: string;
+  path: string;
+};
+
+type CollectResult = {
+  scan_id: number | null;
+  message: string;
+};
+
+type HostAction = "status" | "token" | "collect";
+
 //result of checking a users login
 type LoginResponse = {
   username: string;
@@ -140,6 +153,7 @@ function downloadHostsCsv(hosts: Host[]) {
     { label: "Status", value: (host) => host.is_active ? "Active" : "Inactive" },
     { label: "SSH username", value: (host) => host.ssh_username },
     { label: "SSH port", value: (host) => host.ssh_port },
+    { label: "SSH user", value: (host) => host.ssh_username },
   ];
   const rows = [
     columns.map((column) => csvCell(column.label)).join(","),
@@ -171,6 +185,8 @@ function App() {
   const [addedHost, setAddedHost] = useState<Host | null>(null);
   const [isLoadingHosts, setIsLoadingHosts] = useState(false);
   const [pendingHostId, setPendingHostId] = useState<number | null>(null);
+  const [pendingAction, setPendingAction] = useState<HostAction | null>(null);
+  const [hostNotice, setHostNotice] = useState<string | null>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const breadcrumbItems = isAddingHost
@@ -324,14 +340,16 @@ function App() {
     if (
       host.is_active &&
       !window.confirm(
-        `Deactivate ${host.hostname}? Its related data will be preserved, but its access token is revoked. Rotate the token after reactivating.`,
+        `Deactivate ${host.hostname}? Its related data will be preserved, but its access token is revoked. Click Rotate token after reactivating.`,
       )
     ) {
       return;
     }
 
     setHostError(null);
+    setHostNotice(null);
     setPendingHostId(host.id);
+    setPendingAction("status");
 
     try {
       const updatedHost = await apiRequest<Host>(`/hosts/${host.id}/status`, {
@@ -352,6 +370,69 @@ function App() {
       );
     } finally {
       setPendingHostId(null);
+      setPendingAction(null);
+    }
+  }
+
+  // Install (or replace) the host's token over SSH
+  async function handleProvisionToken(host: Host) {
+    setHostError(null);
+    setHostNotice(null);
+    setPendingHostId(host.id);
+    setPendingAction("token");
+
+    try {
+      const updatedHost = await apiRequest<Host>(`/hosts/${host.id}/token`, {
+        method: "POST",
+      });
+      setHosts((currentHosts) =>
+        currentHosts.map((currentHost) =>
+          currentHost.id === updatedHost.id ? updatedHost : currentHost,
+        ),
+      );
+      if (addedHost?.id === host.id) setAddedHost(null);
+      setHostNotice(
+        `Token ${host.ssh_username ? "rotated" : "installed"} on ${host.hostname}.`,
+      );
+    } catch (error) {
+      setHostError(
+        requestErrorMessage(
+          error,
+          `Unable to provision a token for ${host.hostname}. Check the API connection.`,
+        ),
+      );
+    } finally {
+      setPendingHostId(null);
+      setPendingAction(null);
+    }
+  }
+
+  // Run the collector on the host now
+  async function handleCollect(host: Host) {
+    setHostError(null);
+    setHostNotice(null);
+    setPendingHostId(host.id);
+    setPendingAction("collect");
+
+    try {
+      const result = await apiRequest<CollectResult>(`/hosts/${host.id}/collect`, {
+        method: "POST",
+      });
+      setHostNotice(
+        result.scan_id === null
+          ? `Collected ${host.hostname}.`
+          : `Collected ${host.hostname} (scan ${result.scan_id}).`,
+      );
+    } catch (error) {
+      setHostError(
+        requestErrorMessage(
+          error,
+          `Unable to collect from ${host.hostname}. Check the API connection.`,
+        ),
+      );
+    } finally {
+      setPendingHostId(null);
+      setPendingAction(null);
     }
   }
 
@@ -440,6 +521,7 @@ function App() {
                 setIsAddingHost(false);
                 setEditingHost(null);
                 setHostError(null);
+                setHostNotice(null);
               }}
             >
               <span className={`nav-icon nav-icon-${page}`} aria-hidden="true" />
@@ -494,10 +576,13 @@ function App() {
             <HostsPage
               hosts={hosts}
               hostError={hostError}
+              hostNotice={hostNotice}
+              onDismissNotice={() => setHostNotice(null)}
               addedHost={addedHost}
               onDismissAdded={() => setAddedHost(null)}
               isLoadingHosts={isLoadingHosts}
               pendingHostId={pendingHostId}
+              pendingAction={pendingAction}
               isAddingHost={isAddingHost}
               editingHost={editingHost}
               onSaveHost={handleSaveHost}
@@ -511,13 +596,17 @@ function App() {
                 setEditingHost(host);
                 setIsAddingHost(false);
                 setHostError(null);
+                setHostNotice(null);
                 setAddedHost(null);
               }}
               onHostStatusChange={handleHostStatusChange}
+              onProvisionToken={handleProvisionToken}
+              onCollect={handleCollect}
               onStartAdd={() => {
                 setIsAddingHost(true);
                 setEditingHost(null);
                 setHostError(null);
+                setHostNotice(null);
                 setAddedHost(null);
               }}
             />
@@ -730,10 +819,13 @@ function Dashboard({
 function HostsPage({
   hosts,
   hostError,
+  hostNotice,
+  onDismissNotice,
   addedHost,
   onDismissAdded,
   isLoadingHosts,
   pendingHostId,
+  pendingAction,
   isAddingHost,
   editingHost,
   onSaveHost,
@@ -741,14 +833,19 @@ function HostsPage({
   onRefresh,
   onEditHost,
   onHostStatusChange,
+  onProvisionToken,
+  onCollect,
   onStartAdd,
 }: {
   hosts: Host[];
   hostError: string | null;
+  hostNotice: string | null;
+  onDismissNotice: () => void;
   addedHost: Host | null;
   onDismissAdded: () => void;
   isLoadingHosts: boolean;
   pendingHostId: number | null;
+  pendingAction: HostAction | null;
   isAddingHost: boolean;
   editingHost: Host | null;
   onSaveHost: (event: FormEvent<HTMLFormElement>) => void;
@@ -756,6 +853,8 @@ function HostsPage({
   onRefresh: () => void;
   onEditHost: (host: Host) => void;
   onHostStatusChange: (host: Host, isActive: boolean) => void;
+  onProvisionToken: (host: Host) => void;
+  onCollect: (host: Host) => void;
   onStartAdd: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -852,18 +951,13 @@ function HostsPage({
       </div>
 
       {hostError && <p className="form-message error" role="alert">{hostError}</p>}
-      {addedHost && (
+      {hostNotice && (
         <div className="form-message success" role="status">
-          <p>
-            Added {addedHost.hostname} as host ID <strong>{addedHost.id}</strong>. Grant it a
-            token on the head node, from <code>Rootmap/backend</code>:
-          </p>
-          <code className="command">
-            uv run python -m src.auth.cli grant --host-id {addedHost.id} --ssh-user &lt;user&gt;
-          </code>
-          <button className="text-button" onClick={onDismissAdded}>Dismiss</button>
+          <p>{hostNotice}</p>
+          <button className="text-button" onClick={onDismissNotice}>Dismiss</button>
         </div>
       )}
+      {addedHost && <AddedHostNotice host={addedHost} onDismiss={onDismissAdded} />}
       <section className="panel host-list-panel">
         <div className="section-heading">
           <div>
@@ -920,8 +1014,11 @@ function HostsPage({
           <HostTable
             hosts={filteredHosts}
             pendingHostId={pendingHostId}
+            pendingAction={pendingAction}
             onEdit={onEditHost}
             onSetStatus={onHostStatusChange}
+            onProvisionToken={onProvisionToken}
+            onCollect={onCollect}
           />
         ) : hosts.length > 0 ? (
           <p className="empty-state">No hosts match these filters.</p>
@@ -930,6 +1027,46 @@ function HostsPage({
         )}
       </section>
     </>
+  );
+}
+
+// Next steps after adding a host: install the server key, then provision
+function AddedHostNotice({ host, onDismiss }: { host: Host; onDismiss: () => void }) {
+  const [sshKey, setSshKey] = useState<SshKey | null>(null);
+
+  useEffect(() => {
+    let isCurrent = true;
+    apiRequest<SshKey>("/ssh-key")
+      .then((key) => {
+        if (isCurrent) setSshKey(key);
+      })
+      .catch(() => {
+        // The key is also printed by install_backend.sh; the notice still works without it
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, []);
+
+  return (
+    <div className="form-message success" role="status">
+      <p>
+        Added {host.hostname} as host ID <strong>{host.id}</strong>. Next, on{" "}
+        {host.hostname} as root, install the RootMap SSH key:
+      </p>
+      <code className="command">
+        mkdir -p ~/.ssh && echo '{sshKey?.public_key ?? "<key printed by install_backend.sh>"}'
+        {" >> ~/.ssh/authorized_keys"}
+      </code>
+      <p>Then on the head node, as root, trust the host and test the key:</p>
+      <code className="command">
+        ssh -i {sshKey?.path ?? "/root/.config/rootmap/id_ed25519"} root@{host.ip} true
+      </code>
+      <p>
+        Then click <strong>Provision token</strong>, and <strong>Collect now</strong>.
+      </p>
+      <button className="text-button" onClick={onDismiss}>Dismiss</button>
+    </div>
   );
 }
 
@@ -1012,15 +1149,24 @@ export function HostTable({
   hosts,
   compact = false,
   pendingHostId = null,
+  pendingAction = null,
   onEdit,
   onSetStatus,
+  onProvisionToken,
+  onCollect,
 }: {
   hosts: Host[];
   compact?: boolean;
   pendingHostId?: number | null;
+  pendingAction?: HostAction | null;
   onEdit?: (host: Host) => void;
   onSetStatus?: (host: Host, isActive: boolean) => void;
+  onProvisionToken?: (host: Host) => void;
+  onCollect?: (host: Host) => void;
 }) {
+  const busyLabel = (host: Host, action: HostAction) =>
+    pendingHostId === host.id && pendingAction === action;
+
   return (
     <div className="table-scroll">
       <table>
@@ -1072,6 +1218,35 @@ export function HostTable({
                     >
                       Edit
                     </button>
+                    {onProvisionToken && (
+                      <button
+                        className="row-action"
+                        type="button"
+                        disabled={pendingHostId === host.id || !host.is_active}
+                        aria-label={`${host.ssh_username ? "Rotate" : "Provision"} token for ${host.hostname}`}
+                        onClick={() => onProvisionToken(host)}
+                      >
+                        {busyLabel(host, "token")
+                          ? "Provisioning…"
+                          : host.ssh_username
+                            ? "Rotate token"
+                            : "Provision token"}
+                      </button>
+                    )}
+                    {onCollect && (
+                      <button
+                        className="row-action"
+                        type="button"
+                        disabled={
+                          pendingHostId === host.id || !host.is_active || !host.ssh_username
+                        }
+                        aria-label={`Collect now from ${host.hostname}`}
+                        title={host.ssh_username ? undefined : "Provision a token first"}
+                        onClick={() => onCollect(host)}
+                      >
+                        {busyLabel(host, "collect") ? "Collecting…" : "Collect now"}
+                      </button>
+                    )}
                     <button
                       className={`row-action${host.is_active ? " is-danger" : ""}`}
                       type="button"
@@ -1079,7 +1254,7 @@ export function HostTable({
                       aria-label={`${host.is_active ? "Deactivate" : "Reactivate"} ${host.hostname}`}
                       onClick={() => onSetStatus(host, !host.is_active)}
                     >
-                      {pendingHostId === host.id
+                      {busyLabel(host, "status")
                         ? "Saving…"
                         : host.is_active
                           ? "Deactivate"

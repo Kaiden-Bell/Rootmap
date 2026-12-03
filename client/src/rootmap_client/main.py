@@ -43,8 +43,8 @@ def load_token(path: str) -> str:
     except OSError as exc:
         raise ClientError(f"Cannot read token file {path}: {exc.strerror}")
 
-    if not token:
-        raise ClientError(f"Token file {path} is empty.")
+    if not token: raise ClientError(f"Token file {path} is empty.")
+
     return token
 
 def generate_report() -> dict[str, str]:

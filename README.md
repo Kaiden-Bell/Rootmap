@@ -19,7 +19,6 @@ rootmap/
 ├── backend/
 ├── client/
 ├── frontend/
-├── scripts/
 ├── deploy/
 ├── docs/
 └── .github/
@@ -37,8 +36,6 @@ sudo apt install git
 git clone -b dev-branch https://github.com/Kaiden-Bell/Rootmap.git
 ```
 
-**Quick setup:** `scripts/setup_head.sh` and `scripts/setup_client.sh` (run as root) do steps 4–5 for each role, including SSH, and print the remaining commands. Run with `--help` for options. Otherwise, continue below.
-
 **3. Configure ports and credentials in installation scripts if desired**
    
 **4. Install Rootmap components**  
@@ -46,17 +43,27 @@ Backend (API and Database): `cd Rootmap/backend && ./install_backend.sh`
 Frontend (Dashboard): `cd Rootmap/frontend && ./install_frontend.sh`  
 Client (Agent): `cd Rootmap/client && ./install_client.sh`  
 
-**5. Register the client host (on the head node)**  
-Add the host from the dashboard and note its host ID, then trust its SSH key and grant it a token. The grant asks once for the password of an existing sudo account on the host. The password is never stored.
-```bash
-ssh-keyscan -p 22 <client_ip> >> ~/.ssh/known_hosts   # then check the fingerprint
-cd Rootmap/backend && uv run python -m src.auth.cli grant --host-id <host_id> --ssh-user <sudo_user>
-```
-Use `rotate` to replace a host's token and `revoke` to cut it off (`uv run python -m src.auth.cli --help`).
+`install_backend.sh` creates the head node's SSH key at `/root/.config/rootmap/id_ed25519` and prints its public key with directions at the end.
 
-**6. Run client collection script (on the client host, as `<sudo_user>`)**  
+**5. Install the head node's SSH key on the client (by hand)**  
+On the client, as root, add the public key printed by `install_backend.sh`:
 ```bash
-cd Rootmap/client && ROOTMAP_HEAD_URL=http://<head_ip>:<head_backend_port> ROOTMAP_ALLOW_INSECURE=1 uv run rootmap-client
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+echo '<public key from install_backend.sh>' >> ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys
+```
+Then on the head node, as root, trust the client and test the key (answer "yes" to the fingerprint prompt):
+```bash
+ssh -i /root/.config/rootmap/id_ed25519 root@<client_ip> true
+```
+
+**6. Register, provision and collect (on the dashboard)**  
+On the **Hosts** page: **Add host**, then **Provision token** (installs the client's token over SSH), then **Collect now** (runs the collector on the client, which reports back with its token). Use **Rotate token** to replace a token; deactivating a host revokes it.
+
+The token commands are also available from the CLI on the head node (`cd Rootmap/backend && uv run python -m src.auth.cli --help`). See [docs/host-provisioning.md](docs/host-provisioning.md).
+
+To collect by hand on a provisioned client instead:
+```bash
+ROOTMAP_HEAD_URL=http://<head_ip>:2005 ROOTMAP_ALLOW_INSECURE=1 rootmap-collect
 ```
 `ROOTMAP_ALLOW_INSECURE=1` is required for plain http to a remote head node; drop it if the head node serves https. The token is read from `/etc/rootmap/token` by default (override with `ROOTMAP_TOKEN_FILE`).
-

@@ -8,7 +8,7 @@ DB_USER="rootmap_user"
 # Install dependencies
 echo "Installing backend dependencies..."
 apt update && apt upgrade -y
-apt install -y postgresql curl
+apt install -y postgresql curl openssh-client
 
 curl -LsSf https://astral.sh/uv/install.sh | sh
 . "$HOME/.local/bin/env"
@@ -48,6 +48,18 @@ echo "DATABASE_URL=postgresql://${DB_USER}:12345@${IP}:5432/${DB_NAME}" | sudo t
 echo "Syncing the project and initializing the database..."
 uv sync --locked
 uv run python -m src.db.init_db
+
+# Create the head node's SSH key. The backend logs in to each client with it to
+# install tokens and run collections. An existing key is never overwritten.
+SSH_KEY="/root/.config/rootmap/id_ed25519"
+if [ ! -f "$SSH_KEY" ]; then
+    echo "Creating the RootMap SSH key at $SSH_KEY..."
+    install -d -m 700 "$(dirname "$SSH_KEY")"
+    ssh-keygen -q -t ed25519 -N "" -C rootmap-head -f "$SSH_KEY"
+else
+    echo "Keeping the existing RootMap SSH key at $SSH_KEY."
+    [ -f "${SSH_KEY}.pub" ] || ssh-keygen -y -f "$SSH_KEY" > "${SSH_KEY}.pub"
+fi
 
 # Configuration
 SERVICE_NAME="rootmap_backend"
@@ -90,3 +102,27 @@ sudo systemctl restart $SERVICE_NAME.service
 # Check status
 echo "Checking service status..."
 sudo systemctl status $SERVICE_NAME.service --no-pager
+
+# Show the public key and how to install it on a client
+PUBKEY=$(cat "${SSH_KEY}.pub")
+cat <<EOF
+
+============================================================
+ RootMap SSH key ($(ssh-keygen -lf "${SSH_KEY}.pub" | awk '{print $2}'))
+============================================================
+$PUBKEY
+
+To add a client:
+
+  1. On the client, as root, install the key:
+       mkdir -p ~/.ssh && chmod 700 ~/.ssh
+       echo '$PUBKEY' >> ~/.ssh/authorized_keys
+       chmod 600 ~/.ssh/authorized_keys
+
+  2. On this head node, as root, trust the client and test the key
+     (answer "yes" to the fingerprint prompt):
+       ssh -i $SSH_KEY root@<client_ip> true
+
+  3. On the dashboard: add the host, then click
+     "Provision token", then "Collect now".
+EOF

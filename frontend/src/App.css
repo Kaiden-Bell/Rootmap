@@ -534,6 +534,7 @@ label {
   background: #fff;
   color: #1f2d3a;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
   user-select: all;
 }
 
@@ -574,6 +575,7 @@ label {
 
 .host-row-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
@@ -601,8 +603,10 @@ label {
 }
 
 .row-action:disabled {
+  border-color: transparent;
+  background: transparent;
   color: #99a8b6;
-  cursor: wait;
+  cursor: not-allowed;
 }
 
 /* Make host tables fit their container */

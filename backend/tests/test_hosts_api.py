@@ -3,8 +3,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
+import main
 from main import app
 from src.auth import authenticate, issue_token
+from src.auth.provision import ProvisionError
 
 pytestmark = pytest.mark.db
 
@@ -79,9 +81,8 @@ def test_host_can_be_updated(db):
         ("web02", "10.0.0.2", "A host with this IP address is already registered."),
     ],
 )
-def test_updating_host_to_duplicate_hostname_or_ip_returns_conflict(
-    db, hostname, ip, detail
-):
+
+def test_updating_host_to_duplicate_hostname_or_ip_returns_conflict(db, hostname, ip, detail):
     host_id = add_host(db)
     add_host(db, name="db01", ip="10.0.0.2")
     db.commit()
@@ -100,7 +101,6 @@ def test_updating_host_to_duplicate_hostname_or_ip_returns_conflict(
     assert response.status_code == 409
     assert response.json()["detail"] == detail
 
-
 def test_updating_missing_host_returns_not_found(db):
     with TestClient(app) as client:
         response = client.put(
@@ -115,7 +115,6 @@ def test_updating_missing_host_returns_not_found(db):
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Host not found."
-
 
 def test_deactivating_host_preserves_related_services(db):
     host_id = add_host(db)
@@ -139,7 +138,6 @@ def test_deactivating_host_preserves_related_services(db):
         (host_id,),
     ).fetchone()["total"] == 1
 
-
 def test_deactivated_host_can_be_reactivated(db):
     host_id = add_host(db)
     db.commit()
@@ -157,7 +155,6 @@ def test_deactivated_host_can_be_reactivated(db):
     assert response.status_code == 200
     assert response.json()["is_active"] is True
 
-
 def _edit_body(hostname="web01", ip="10.0.0.1"):
     return {
         "hostname": hostname,
@@ -165,7 +162,6 @@ def _edit_body(hostname="web01", ip="10.0.0.1"):
         "operating_system": "Ubuntu",
         "os_release": "24.04",
     }
-
 
 def test_deactivating_host_revokes_its_tokens(db):
     host_id = add_host(db)
@@ -183,7 +179,6 @@ def test_deactivating_host_revokes_its_tokens(db):
         (host_id,),
     ).fetchone()["all_revoked"] is True
 
-
 def test_changing_host_ip_revokes_tokens_and_clears_ssh_user(db):
     host_id = add_host(db)
     db.execute("UPDATE hosts SET ssh_username = 'admin' WHERE host_id = %s", (host_id,))
@@ -198,7 +193,6 @@ def test_changing_host_ip_revokes_tokens_and_clears_ssh_user(db):
     assert db.execute(
         "SELECT ssh_username FROM hosts WHERE host_id = %s", (host_id,)
     ).fetchone()["ssh_username"] is None
-
 
 def test_editing_host_without_ip_change_keeps_token(db):
     host_id = add_host(db)
@@ -215,7 +209,6 @@ def test_editing_host_without_ip_change_keeps_token(db):
         "SELECT ssh_username FROM hosts WHERE host_id = %s", (host_id,)
     ).fetchone()["ssh_username"] == "admin"
 
-
 def test_failed_ip_change_keeps_token(db):
     host_id = add_host(db)
     add_host(db, name="db01", ip="10.0.0.2")
@@ -227,3 +220,97 @@ def test_failed_ip_change_keeps_token(db):
 
     assert response.status_code == 409
     assert authenticate(db, token) is not None
+
+def test_hosts_include_their_ssh_user(db):
+    host_id = add_host(db)
+    db.execute("UPDATE hosts SET ssh_username = 'root' WHERE host_id = %s", (host_id,))
+    db.commit()
+
+    with TestClient(app) as client:
+        response = client.get("/api/hosts")
+
+    assert response.json()[0]["ssh_username"] == "root"
+
+def test_ssh_key_route_returns_the_public_key(db, server_key_file, monkeypatch):
+    monkeypatch.setenv("ROOTMAP_SSH_KEY", str(server_key_file))
+
+    with TestClient(app) as client:
+        response = client.get("/api/ssh-key")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["public_key"].startswith("ssh-ed25519 ")
+    assert body["public_key"].endswith(" rootmap-head")
+    assert body["fingerprint"].startswith("SHA256:")
+    assert body["path"] == str(server_key_file)
+
+def test_ssh_key_route_does_not_create_a_missing_key(db, tmp_path, monkeypatch):
+    path = tmp_path / "id_ed25519"
+    monkeypatch.setenv("ROOTMAP_SSH_KEY", str(path))
+
+    with TestClient(app) as client:
+        response = client.get("/api/ssh-key")
+
+    assert response.status_code == 500
+    assert "install_backend.sh" in response.json()["detail"]
+    assert not path.exists()
+
+def test_provision_token_route_returns_the_updated_host(db, monkeypatch):
+    host_id = add_host(db)
+    db.commit()
+
+    def fake_provision(connection, provisioned_id):
+        connection.execute(
+            "UPDATE hosts SET ssh_username = 'root' WHERE host_id = %s", (provisioned_id,)
+        )
+
+    monkeypatch.setattr(main, "provision_or_rotate", fake_provision)
+    with TestClient(app) as client:
+        response = client.post(f"/api/hosts/{host_id}/token")
+
+    assert response.status_code == 200
+    assert response.json()["id"] == host_id
+    assert response.json()["ssh_username"] == "root"
+
+def test_provision_token_route_reports_ssh_errors(db, monkeypatch):
+    host_id = add_host(db)
+    db.commit()
+
+    def failing_provision(connection, provisioned_id):
+        raise ProvisionError("SSH login as root@10.0.0.1 was rejected.")
+
+    monkeypatch.setattr(main, "provision_or_rotate", failing_provision)
+    with TestClient(app) as client:
+        response = client.post(f"/api/hosts/{host_id}/token")
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "SSH login as root@10.0.0.1 was rejected."
+
+def test_collect_route_returns_the_scan(db, monkeypatch):
+    host_id = add_host(db)
+    db.commit()
+
+    monkeypatch.setattr(
+        main,
+        "collect_host",
+        lambda connection, collected_id: {"scan_id": 4, "message": "Report accepted (scan 4)."},
+    )
+    with TestClient(app) as client:
+        response = client.post(f"/api/hosts/{host_id}/collect")
+
+    assert response.status_code == 200
+    assert response.json() == {"scan_id": 4, "message": "Report accepted (scan 4)."}
+
+def test_collect_route_reports_errors(db, monkeypatch):
+    host_id = add_host(db)
+    db.commit()
+
+    def failing_collect(connection, collected_id):
+        raise ProvisionError(f"Host {collected_id} has no token yet. Provision a token first.")
+
+    monkeypatch.setattr(main, "collect_host", failing_collect)
+    with TestClient(app) as client:
+        response = client.post(f"/api/hosts/{host_id}/collect")
+
+    assert response.status_code == 400
+    assert "Provision a token first" in response.json()["detail"]
