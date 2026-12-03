@@ -403,14 +403,14 @@ def create_report(report: SystemReport, client: ClientIdentity = Depends(get_cur
     prefix = physical[0].prefix if physical else None
 
     with connect_to_database() as connection:
-        host = connection.execute(
-            "SELECT host_ip FROM hosts WHERE host_id = %s", (client.host_id,)
-        ).fetchone()
         # COALESCE: a value the collector couldn't read doesn't erase the saved one.
         connection.execute(
             """
             UPDATE hosts
-            SET host_name = %s, operating_system = %s, os_release = %s, subnet_mask = %s
+            SET host_name = COALESCE(%s, host_name),
+                operating_system = COALESCE(%s, operating_system),
+                os_release = COALESCE(%s, os_release),
+                subnet_mask = COALESCE(%s, subnet_mask)
             WHERE host_id = %s
             """,
             (host.hostname, host.os, host.os_version, prefix, client.host_id),

@@ -1707,8 +1707,6 @@ export function HostTable({
             {!compact && <th>Collection interval</th>}
             <th>Status</th>
             {!compact && <th>SSH username</th>}
-            <th>Activity</th>
-            <th>Connectivity</th>
             {!compact && <th>SSH port</th>}
             {!compact &&
               onEdit &&
@@ -1738,26 +1736,6 @@ export function HostTable({
                 </span>
               </td>
               {!compact && <td>{host.ssh_username}</td>}
-              <td>
-                <span
-                  className={`status-badge is-${host.connection_status ?? "unknown"}`}
-                  role="status"
-                  aria-label={
-                    host.connection_status === "online"
-                      ? "Online"
-                      : host.connection_status === "offline"
-                        ? "Offline"
-                        : "Unknown"
-                  }
-                >
-                  <span className="status-dot" />
-                  {host.connection_status === "online"
-                    ? "Online"
-                    : host.connection_status === "offline"
-                      ? "Offline"
-                      : "Unknown"}
-                </span>
-              </td>
               {!compact && <td>{host.ssh_port}</td>}
               {!compact &&
                 onEdit &&
