@@ -4,6 +4,7 @@ DB-backed tests use the `db` fixture (TEST_DATABASE_URL). The rest run anywhere.
 """
 
 import hashlib
+import threading
 
 import paramiko
 import pytest
@@ -37,8 +38,8 @@ class FakeSSHClient:
     fail_install = False
     fail_key_login = False
     fail_root_password = False
-    fail_key_file_login = False
     corrupt_hash = False
+    hang_collect = False
     collect_status = 0
     collect_out = b"Report accepted (scan 7).\n"
     policy = None
@@ -62,8 +63,6 @@ class FakeSSHClient:
         if (kwargs.get("username") == "root" and "password" in kwargs
                 and FakeSSHClient.fail_root_password):
             raise paramiko.AuthenticationException("denied")
-        if "key_filename" in kwargs and FakeSSHClient.fail_key_file_login:
-            raise paramiko.AuthenticationException("denied")
 
     def get_transport(self):
         return _Transport()
@@ -72,7 +71,8 @@ class FakeSSHClient:
         FakeSSHClient.commands.append(command)
         if command.startswith("ROOTMAP_HEAD_URL="):
             return self._session(FakeSSHClient.collect_status, out=FakeSSHClient.collect_out,
-                                 err=b"rootmap-collect: not found")
+                                 err=b"rootmap-collect: not found",
+                                 finished=not FakeSSHClient.hang_collect)
         if command.startswith("sudo"):
             return self._session(1 if FakeSSHClient.fail_sudo else 0, on_stdin=None,
                                  err=b"Sorry, try again.")
@@ -97,9 +97,10 @@ class FakeSSHClient:
             FakeSSHClient.authorized_keys.append(line)
 
     @staticmethod
-    def _session(status, on_stdin=None, out=b"", err=b""):
+    def _session(status, on_stdin=None, out=b"", err=b"", finished=True):
         stdin = _Stream(_Channel(status), on_write=on_stdin)
-        return stdin, _Stream(_Channel(status), data=out), _Stream(_Channel(0), data=err if status else b"")
+        stdout = _Stream(_Channel(status, finished=finished), data=out)
+        return stdin, stdout, _Stream(_Channel(0), data=err if status else b"")
 
     def close(self):
         pass
@@ -113,14 +114,21 @@ class _Transport:
 
 
 class _Channel:
-    def __init__(self, status):
+    def __init__(self, status, finished=True):
         self._status = status
+        self.status_event = threading.Event()  # set when the remote command has exited
+        if finished:
+            self.status_event.set()
+        self.closed = False
 
     def recv_exit_status(self):
         return self._status
 
     def shutdown_write(self):
         pass
+
+    def close(self):
+        self.closed = True
 
 
 class _Stream:
@@ -144,8 +152,8 @@ def fake_ssh(monkeypatch):
     FakeSSHClient.fail_install = False
     FakeSSHClient.fail_key_login = False
     FakeSSHClient.fail_root_password = False
-    FakeSSHClient.fail_key_file_login = False
     FakeSSHClient.corrupt_hash = False
+    FakeSSHClient.hang_collect = False
     FakeSSHClient.collect_status = 0
     FakeSSHClient.collect_out = b"Report accepted (scan 7).\n"
     FakeSSHClient.policy = None
@@ -198,6 +206,14 @@ def test_host_keys_are_checked_and_unknown_keys_rejected(fake_ssh):
     assert fake_ssh.loaded_system_keys is True
     assert isinstance(fake_ssh.policy, paramiko.RejectPolicy)
     assert not isinstance(fake_ssh.policy, paramiko.AutoAddPolicy)
+
+
+def test_key_file_login_uses_only_that_key(fake_ssh):
+    prov._connect(SSHTarget("10.0.0.5", 22, "admin", key_filename="/root/.ssh/id_ed25519"))
+
+    kwargs = fake_ssh.connects[0]
+    assert kwargs["key_filename"] == "/root/.ssh/id_ed25519"
+    assert kwargs["look_for_keys"] is False and kwargs["allow_agent"] is False
 
 
 def test_password_login_ignores_local_keys_and_agent(fake_ssh):
@@ -450,11 +466,11 @@ def test_dashboard_provision_grants_as_root_with_the_server_key(db, fake_ssh, se
 
     provision_or_rotate(db, host_id, server_key=server_key)
 
-    first, check = fake_ssh.connects
-    assert first["username"] == "root" and "key_filename" in first
-    assert "password" not in first
-    assert check["pkey"] is server_key
+    (conn,) = fake_ssh.connects  # one login: the key was installed by hand, nothing to re-check
+    assert conn["username"] == "root" and conn["pkey"] is server_key
+    assert "password" not in conn and "key_filename" not in conn
     assert not any(cmd.startswith("sudo") for cmd in fake_ssh.commands)
+    assert not any("authorized_keys" in cmd for cmd in fake_ssh.commands)
     assert ssh_username(db, host_id) == "root"
     assert authenticate(db, fake_ssh.tokens[-1].decode()) is not None
 
@@ -474,9 +490,9 @@ def test_dashboard_provision_rotates_a_host_that_is_already_set_up(db, fake_ssh,
 @pytest.mark.db
 def test_dashboard_provision_explains_a_missing_key(db, fake_ssh, server_key):
     host_id = add_host(db)
-    fake_ssh.fail_key_file_login = True
+    fake_ssh.fail_key_login = True
 
-    with pytest.raises(ProvisionError, match="authorized_keys"):
+    with pytest.raises(ProvisionError, match="was rejected. Add the RootMap public key"):
         provision_or_rotate(db, host_id, server_key=server_key)
     assert token_count(db, host_id) == 0
 
@@ -542,4 +558,15 @@ def test_collect_surfaces_the_collector_error(db, fake_ssh, server_key):
     fake_ssh.collect_status = 1
 
     with pytest.raises(ProvisionError, match="exit 1"):
+        collect_host(db, host_id, server_key=server_key)
+
+
+@pytest.mark.db
+def test_collect_gives_up_on_a_hung_collector(db, fake_ssh, server_key, monkeypatch):
+    monkeypatch.setattr(prov, "COLLECT_TIMEOUT_SECONDS", 0.01)
+    host_id = add_host(db)
+    set_ssh_user(db, host_id)
+    fake_ssh.hang_collect = True
+
+    with pytest.raises(ProvisionError, match="timed out after 0.01s"):
         collect_host(db, host_id, server_key=server_key)
