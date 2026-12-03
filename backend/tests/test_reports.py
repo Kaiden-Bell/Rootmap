@@ -1,6 +1,6 @@
 """POST /reports: authenticated report ingestion.
 
-All tests need a real Postgres (the `db` fixture, via TEST_DATABASE_URL).
+All tests need a real Postgres (the `db` fixture, via DATABASE_URL).
 """
 
 import pytest
@@ -10,11 +10,17 @@ from main import app
 from src.auth import issue_token, revoke_host_tokens
 
 COLLECTOR_REPORT = {
-    "Operating System": "Ubuntu",
-    "OS Release": "22.04.3 LTS (Jammy Jellyfish)",
-    "Hostname": "hatchery",
-    "IP Address": "192.168.220.76",
-    "Subnet Mask": "24",
+    "host": {
+        "hostname": "hatchery",
+        "os": "Ubuntu",
+        "os_version": "22.04",
+        "ip_addresses": [
+            {"interface": "docker0", "ip": "172.17.0.1", "prefix": 16, "virtual": True},
+            {"interface": "eth0", "ip": "10.0.0.5", "prefix": 24, "virtual": False},
+        ],
+    },
+    "listening": [],
+    "errors": [],
 }
 
 def bearer(token: str) -> dict[str, str]:
@@ -97,7 +103,7 @@ def test_valid_report_updates_os_fields_only(api, db):
 
     row = host_row(db, host_id)
     assert row["operating_system"] == "Ubuntu"
-    assert row["os_release"] == "22.04.3 LTS (Jammy Jellyfish)"
+    assert row["os_release"] == "22.04"
     assert row["subnet_mask"] == 24
     assert row["host_name"] == "web01"
     assert row["host_ip"] == "10.0.0.5"
@@ -140,25 +146,39 @@ def test_token_only_updates_its_own_host(api, db):
     assert host_row(db, host_b)["operating_system"] is None
     assert scan_count(db, host_b) == 0
 
-# invalid report ingestion
 @pytest.mark.db
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        lambda r: r.pop("Hostname"),
-        lambda r: r.update({"Unexpected": "x"}),
-        lambda r: r.update({"Subnet Mask": ""}),
-        lambda r: r.update({"Subnet Mask": "40"}),
-        lambda r: r.update({"IP Address": "XXX.XXX.XXX.XXX"}),
-    ],
-    ids=["missing-key", "extra-key", "empty-subnet", "subnet-out-of-range", "placeholder-ip"],
-)
-def test_invalid_report_is_422_and_writes_nothing(api, db, mutate):
+def test_unreadable_values_keep_the_saved_ones(api, db):
     host_id = add_host(db)
     token = issue_token(db, host_id)
     db.commit()
-    body = dict(COLLECTOR_REPORT)
-    mutate(body)
+    api.post("/reports", json=COLLECTOR_REPORT, headers=bearer(token))
+    db.commit()
+
+    empty = {"host": {"hostname": None, "os": None, "os_version": None, "ip_addresses": []}}
+    response = api.post("/reports", json=empty, headers=bearer(token))
+
+    assert response.status_code == 201
+    row = host_row(db, host_id)
+    assert row["operating_system"] == "Ubuntu"
+    assert row["os_release"] == "22.04"
+    assert row["subnet_mask"] == 24
+
+# invalid report ingestion
+@pytest.mark.db
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"Operating System": "Ubuntu", "Hostname": "old-format"},
+        {"host": {"os": "Ubuntu", "ip_addresses": [{"ip": "10.0.0.5", "prefix": 40}]}},
+        {"host": {"os": "Ubuntu", "ip_addresses": [{"ip": "nope", "prefix": 24}]}},
+    ],
+    ids=["empty", "old-format", "prefix-out-of-range", "bad-ip"],
+)
+def test_invalid_report_is_422_and_writes_nothing(api, db, body):
+    host_id = add_host(db)
+    token = issue_token(db, host_id)
+    db.commit()
 
     response = api.post("/reports", json=body, headers=bearer(token))
 

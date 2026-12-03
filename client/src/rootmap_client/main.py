@@ -2,7 +2,7 @@ import os
 import sys
 from urllib.parse import urlparse
 import httpx
-from rootmap_client.scripts.host import SystemCollector
+from rootmap_client.scripts.collector import collect
 
 HEAD_NODE_URL = os.environ.get("ROOTMAP_HEAD_URL", "http://127.0.0.1:8000").rstrip("/")
 TOKEN_FILE = os.environ.get("ROOTMAP_TOKEN_FILE", "/etc/rootmap/token")
@@ -43,15 +43,15 @@ def load_token(path: str) -> str:
 
     return token
 
-def generate_report() -> dict[str, str]:
-    return SystemCollector().get_system_info()
+def generate_report() -> dict:
+    return collect()
 
-def send_report(base_url: str, token: str, system_info: dict[str, str]) -> int:
+def send_report(base_url: str, token: str, report: dict) -> int:
     """POST the report and return the scan id the server assigned."""
     try:
         response = httpx.post(
             f"{base_url}/reports",
-            json=system_info,
+            json=report,
             headers={"Authorization": f"Bearer {token}"},
             timeout=TIMEOUT_SECONDS,
         )

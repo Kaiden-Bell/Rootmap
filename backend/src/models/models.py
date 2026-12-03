@@ -1,8 +1,7 @@
 """Pydantic request/response contracts for the RootMap backend.
 
-The report model mirrors the JSON written by ``host_scripts/system_collector.py``
-so the collector can stay unchanged; aliases map its display-style keys to
-snake_case Python attributes.
+The report model covers the parts of the client's ``collector.py`` output that the
+backend uses.
 """
 
 import hashlib
@@ -19,29 +18,29 @@ from pydantic import (
 CidrPrefix = Annotated[int, Field(ge=0, le=32)]
 
 # Reports
-class SystemReport(BaseModel):
-    """Body of ``POST /reports``: the collector's ``system_info.json``.
+class ReportAddress(BaseModel):
+    """One IPv4 address on a host's network interface."""
+    ip: IPv4Address
+    prefix: CidrPrefix
 
-    Accepts the collector's original keys (``"Operating System"`` ...) as well
-    as the snake_case attribute names, and serializes back to the original keys
-    so the stored JSON stays identical to what the collector produced.
+class ReportHost(BaseModel):
+    """The collector's ``host`` section. The OS fields are None if it couldn't read them."""
+    hostname: str | None = None
+    os: Annotated[str, StringConstraints(max_length=255)] | None = None
+    os_version: Annotated[str, StringConstraints(max_length=255)] | None = None
+    ip_addresses: list[ReportAddress] = []
+
+    def prefix_for(self, ip: str) -> int | None:
+        """The CIDR prefix of the interface that has this IP, or None."""
+        return next((a.prefix for a in self.ip_addresses if str(a.ip) == ip), None)
+
+class SystemReport(BaseModel):
+    """Body of ``POST /reports``: the JSON from the client's ``collector.py``.
+
+    Only ``host`` is used so far. The other sections (sockets, NFS, cron, configs,
+    versions) are accepted but not stored yet.
     """
-    model_config = ConfigDict(
-        populate_by_name=True,
-        serialize_by_alias=True,
-        extra="forbid",
-        str_strip_whitespace=True,
-    )
-    operating_system: str = Field(alias="Operating System")
-    os_release: str = Field(alias="OS Release")
-    hostname: Annotated[str, StringConstraints(min_length=1, max_length=253)] = Field(
-        alias="Hostname"
-    )
-    ip_address: IPv4Address = Field(alias="IP Address")
-    subnet_mask: CidrPrefix = Field(
-        alias="Subnet Mask",
-        description="CIDR prefix length (e.g. 24).",
-    )
+    host: ReportHost
 
 class ReportCreated(BaseModel):
     """Response of ``POST /reports`` (``201``). The report is recorded as a scan row."""
