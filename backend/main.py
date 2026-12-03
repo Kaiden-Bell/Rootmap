@@ -221,19 +221,21 @@ async def receive_report(payload: dict):
 @app.post("/reports", status_code=status.HTTP_201_CREATED, response_model=ReportCreated)
 def create_report(report: SystemReport, client: ClientIdentity = Depends(get_current_client),
 ) -> ReportCreated:
+    print("\n================ RECEIVED POST DATA ================")
+    print(report)
+    print("====================================================\n")
+    host = report.host
+    physical = [a for a in host.ip_addresses if not a.virtual]
+    prefix = physical[0].prefix if physical else None
+
     with connect_to_database() as connection:
         connection.execute(
             """
             UPDATE hosts
-            SET operating_system = %s, os_release = %s, subnet_mask = %s
+            SET host_name = %s, operating_system = %s, os_release = %s, subnet_mask = %s
             WHERE host_id = %s
             """,
-            (
-                report.operating_system,
-                report.os_release,
-                report.subnet_mask,
-                client.host_id,
-            ),
+            (host.hostname, host.os, host.os_version, prefix, client.host_id),
         )
         row = connection.execute(
             "INSERT INTO scans (status, host_id) VALUES ('completed', %s) RETURNING scan_id",

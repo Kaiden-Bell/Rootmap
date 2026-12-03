@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS hosts (
     os_release          VARCHAR(255),        -- e.g. '22.04.3 LTS (Jammy Jellyfish)'
     subnet_mask         INTEGER CHECK (subnet_mask BETWEEN 0 AND 128), -- CIDR prefix length, e.g. 24 (NOT dotted-decimal)
     collection_interval INTEGER      NOT NULL DEFAULT 300, -- Time (s) between collections
-    is_active           BOOLEAN      NOT NULL DEFAULT FALSE,
+    is_active           BOOLEAN      NOT NULL DEFAULT TRUE,
     ssh_username        VARCHAR(255) NOT NULL DEFAULT 'root',
     ssh_port            INTEGER      NOT NULL DEFAULT 22
 );

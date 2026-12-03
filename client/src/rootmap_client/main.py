@@ -1,4 +1,6 @@
-# Uses HTTP, so token is sent in plaintext
+# Head node address: ROOTMAP_HEAD_URL, otherwise --head-ip/--head-port.
+# Plain http:// sends the token unencrypted, so it is refused unless
+# ROOTMAP_ALLOW_INSECURE=1. An https:// URL is always allowed.
 
 import argparse
 import http.client
@@ -6,13 +8,14 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import rootmap_client.scripts.collector as collector
 
 argument_parser = argparse.ArgumentParser(description="Rootmap Client")
-argument_parser.add_argument("--head-ip", type=str, default="127.0.0.1", help="IP address of the Rootmap head node")
-argument_parser.add_argument("--head-port", type=int, default=2005, help="Port of the Rootmap head node")
+argument_parser.add_argument("--head-ip", type=str, default="127.0.0.1", help="IP address of the Rootmap head node (ignored if ROOTMAP_HEAD_URL is set)")
+argument_parser.add_argument("--head-port", type=int, default=2005, help="Port of the Rootmap head node (ignored if ROOTMAP_HEAD_URL is set)")
 
 TOKEN_FILE = os.environ.get("ROOTMAP_TOKEN_FILE", "/etc/rootmap/token")
 TIMEOUT_SECONDS = 10
@@ -25,6 +28,27 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 _opener = urllib.request.build_opener(_NoRedirect)
+
+def resolve_head_url(args: argparse.Namespace) -> str:
+    """The API base URL to report to.
+
+    ROOTMAP_HEAD_URL wins; otherwise it is built from --head-ip and --head-port.
+    Plain http:// needs ROOTMAP_ALLOW_INSECURE=1, since the token is sent unencrypted.
+    """
+    url = os.environ.get("ROOTMAP_HEAD_URL") or f"http://{args.head_ip}:{args.head_port}"
+    url = url.strip().rstrip("/")
+
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ClientError(f"Invalid head URL {url!r}. Expected http(s)://host:port.")
+
+    if parts.scheme == "http" and os.environ.get("ROOTMAP_ALLOW_INSECURE") != "1":
+        raise ClientError(
+            "Refusing to send the token over plain HTTP. Set ROOTMAP_ALLOW_INSECURE=1 "
+            "to allow it, or use an https:// head URL."
+        )
+
+    return url
 
 def load_token(path: str) -> str:
     try:
@@ -47,10 +71,10 @@ def load_token(path: str) -> str:
 
     return token
 
-def generate_report() -> dict[str, str]:
-    return collector.main()
+def generate_report() -> dict:
+    return collector.collect()
 
-def send_report(base_url: str, token: str, system_info: dict[str, str]) -> int:
+def send_report(base_url: str, token: str, system_info: dict) -> int:
     """POST the report and return the scan id the server assigned."""
     try:
         payload = json.dumps(system_info).encode()
@@ -94,8 +118,8 @@ def send_report(base_url: str, token: str, system_info: dict[str, str]) -> int:
 
 def main() -> int:
     args = argument_parser.parse_args()
-    head_url = f"http://{args.head_ip}:{args.head_port}"
     try:
+        head_url = resolve_head_url(args)
         token = load_token(TOKEN_FILE)
         report = generate_report()
         scan_id = send_report(head_url, token, report)

@@ -6,7 +6,6 @@ snake_case Python attributes.
 """
 
 import hashlib
-from ipaddress import IPv4Address
 from typing import Annotated
 from pydantic import (
     BaseModel,
@@ -19,29 +18,32 @@ from pydantic import (
 CidrPrefix = Annotated[int, Field(ge=0, le=32)]
 
 # Reports
-class SystemReport(BaseModel):
-    """Body of ``POST /reports``: the collector's ``system_info.json``.
+class IpAddress(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    interface: str
+    ip: str
+    prefix: CidrPrefix
+    virtual: bool = False
 
-    Accepts the collector's original keys (``"Operating System"`` ...) as well
-    as the snake_case attribute names, and serializes back to the original keys
-    so the stored JSON stays identical to what the collector produced.
+
+class HostInfo(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    host_id: str | None = None
+    hostname: Annotated[str, StringConstraints(min_length=1, max_length=253)]
+    os: str | None = None
+    os_version: str | None = None
+    ip_addresses: list[IpAddress] = []
+
+
+class SystemReport(BaseModel):
+    """Body of ``POST /reports``: the JSON produced by ``collector.collect()``.
+
+    Only the fields the backend uses are declared. Everything else the collector
+    sends (sockets, NFS, cron, configs, versions, artifacts, errors) is ignored
+    for now, so adding collector fields won't cause 422s.
     """
-    model_config = ConfigDict(
-        populate_by_name=True,
-        serialize_by_alias=True,
-        extra="forbid",
-        str_strip_whitespace=True,
-    )
-    operating_system: str = Field(alias="Operating System")
-    os_release: str = Field(alias="OS Release")
-    hostname: Annotated[str, StringConstraints(min_length=1, max_length=253)] = Field(
-        alias="Hostname"
-    )
-    ip_address: IPv4Address = Field(alias="IP Address")
-    subnet_mask: CidrPrefix = Field(
-        alias="Subnet Mask",
-        description="CIDR prefix length (e.g. 24).",
-    )
+    model_config = ConfigDict(extra="ignore")
+    host: HostInfo
 
 class ReportCreated(BaseModel):
     """Response of ``POST /reports`` (``201``). The report is recorded as a scan row."""

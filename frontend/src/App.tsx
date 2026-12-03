@@ -915,6 +915,14 @@ function HostsPage({
     );
   }
 
+  // Always show setup steps: the just-added host, otherwise the newest host
+  const noticeHost =
+    addedHost ??
+    hosts.reduce<Host | null>(
+      (latest, host) => (!latest || host.id > latest.id ? host : latest),
+      null,
+    );
+
   const normalizedQuery = query.trim().toLowerCase();
   const exactHostnameMatches = normalizedQuery
     ? hosts.filter(
@@ -957,7 +965,7 @@ function HostsPage({
           <button className="text-button" onClick={onDismissNotice}>Dismiss</button>
         </div>
       )}
-      {addedHost && <AddedHostNotice host={addedHost} onDismiss={onDismissAdded} />}
+      {noticeHost && <AddedHostNotice host={noticeHost} />}
       <section className="panel host-list-panel">
         <div className="section-heading">
           <div>
@@ -1031,7 +1039,7 @@ function HostsPage({
 }
 
 // Next steps after adding a host: install the server key, then provision
-function AddedHostNotice({ host, onDismiss }: { host: Host; onDismiss: () => void }) {
+function AddedHostNotice({ host }: { host: Host }) {
   const [sshKey, setSshKey] = useState<SshKey | null>(null);
 
   useEffect(() => {
@@ -1065,7 +1073,6 @@ function AddedHostNotice({ host, onDismiss }: { host: Host; onDismiss: () => voi
       <p>
         Then click <strong>Provision token</strong>, and <strong>Collect now</strong>.
       </p>
-      <button className="text-button" onClick={onDismiss}>Dismiss</button>
     </div>
   );
 }

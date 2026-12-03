@@ -492,7 +492,7 @@ def main():
         with open(sys.argv[1], "w") as f:
             f.write(data)
     else:
-        return data
+        print(data)
 
 
 if __name__ == "__main__":
