@@ -4,15 +4,19 @@ Commands:
     grant   first-time setup for a host: logs in with the server's SSH key,
             creates the token directory and installs a token. Fails if the
             host already has an active token.
+
     rotate  replaces the host's token. The old token keeps working until the
             new one is installed and verified, then it's revoked.
+
     revoke  revokes every token for the host. Nothing is installed on the host,
             so the host's copy stops working once revoked.
 
 Options:
     --host-id      the hosts.host_id row to act on (required, all commands)
+
     --ssh-user     grant: account the key logs in as (default root; any other
                    account needs passwordless sudo)
+
     --token-path   grant/rotate: where the token is written on the host
                    (default /etc/rootmap/token)
 
@@ -56,12 +60,11 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("grant", "rotate", "revoke"):
         p = sub.add_parser(name)
         p.add_argument("--host-id", type=int, required=True)
-        if name == "revoke":
-            continue
+        if name == "revoke": continue
         p.add_argument("--token-path", default=DEFAULT_TOKEN_PATH, help="where the token lands on the host")
         if name == "grant":
-            p.add_argument("--ssh-user", default="root",
-                           help="account the key logs in as (default root)")
+            p.add_argument("--ssh-user", default="root", help="account the key logs in as (default root)")
+
     return parser
 
 

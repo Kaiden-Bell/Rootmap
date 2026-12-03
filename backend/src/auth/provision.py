@@ -1,6 +1,6 @@
 """SSH access to hosts from the server: installing tokens and running collections.
 
-SSH access is a prerequisite, not something this module sets up:
+SSH access is a prerequisite!!!
 
   1. The admin installs RootMap's public key on the host by hand
      (install_backend.sh prints it and the commands).
@@ -73,6 +73,7 @@ def _validate_path(path: str) -> str:
     """Validates a path for use in a shell command."""
     if not _SAFE_PATH.match(path) or ".." in path.split("/"):
         raise ProvisionError(f"Unsafe token path: {path!r}")
+
     return path
 
 def _token_dir(spec: InstallSpec) -> str:
@@ -107,6 +108,7 @@ def _connect(target: SSHTarget) -> paramiko.SSHClient:
     except OSError as exc:
         client.close()
         raise ProvisionError(f"Could not reach {target.host}:{target.port}: {exc}") from None
+
     return client
 
 def _run(client: paramiko.SSHClient, command: str, stdin_data: bytes | None = None, timeout: float | None = None) -> bytes:
@@ -123,11 +125,11 @@ def _run(client: paramiko.SSHClient, command: str, stdin_data: bytes | None = No
     if status != 0:
         err = stderr.read().decode(errors="replace").strip()
         raise RemoteCommandError(status, f"Remote command failed (exit {status}): {err}")
+
     return stdout.read()
 
 def _load_server_key(server_key: paramiko.PKey | None) -> paramiko.PKey:
-    if server_key is not None:
-        return server_key
+    if server_key is not None: return server_key
     try:
         return ssh_keys.load_server_key()
     except ssh_keys.ServerKeyError as exc:
@@ -178,12 +180,10 @@ def _server_key_target(connection, host_id: int, server_key: paramiko.PKey | Non
                        pkey=_load_server_key(server_key))
     return host, target
 
-def provision_host(connection, host_id: int, *, ssh_user: str = "root",
-                   spec: InstallSpec = InstallSpec(), server_key: paramiko.PKey | None = None,
-) -> None:
+def provision_host(connection, host_id: int, *, ssh_user: str = "root", spec: InstallSpec = InstallSpec(), server_key: paramiko.PKey | None = None) -> None:
     """First-time setup: install a token on a host that has none yet.
 
-    The RootMap key must already be in ``ssh_user``'s authorized_keys on the host.
+    The RootMap key must already be in ``ssh_user`` authorized_keys on the host.
     """
     # 1. The host must exist, be active, and not have a token already.
     host = _host_for_provisioning(connection, host_id)
@@ -193,8 +193,8 @@ def provision_host(connection, host_id: int, *, ssh_user: str = "root",
         "AND (expires_at IS NULL OR expires_at > now())",
         (host_id,),
     ).fetchone()["n"]
-    if active:
-        raise ProvisionError(f"Host {host_id} already has an active token. Use rotate instead.")
+
+    if active: raise ProvisionError(f"Host {host_id} already has an active token. Use rotate instead.")
 
     target = SSHTarget(host["host_ip"], host["ssh_port"], ssh_user, pkey=_load_server_key(server_key))
     try:
@@ -206,8 +206,7 @@ def provision_host(connection, host_id: int, *, ssh_user: str = "root",
             try:
                 _run(client, _token_dir_command(ssh_user, spec))
             except ProvisionError:
-                if ssh_user == "root":
-                    raise
+                if ssh_user == "root": raise
                 raise ProvisionError(
                     f"{ssh_user} on {host['host_ip']} needs passwordless sudo to create "
                     f"{_token_dir(spec)}."
@@ -224,13 +223,10 @@ def provision_host(connection, host_id: int, *, ssh_user: str = "root",
         raise
     connection.commit()
 
-def rotate_host_token(connection, host_id: int, *, spec: InstallSpec = InstallSpec(),
-                      server_key: paramiko.PKey | None = None,
-) -> None:
+def rotate_host_token(connection, host_id: int, *, spec: InstallSpec = InstallSpec(), server_key: paramiko.PKey | None = None) -> None:
     """Issue a new token and install it using the server key. The old tokens are
     revoked only after the new one is confirmed on the host."""
-    _, target = _server_key_target(connection, host_id, server_key,
-                                   f"Host {host_id} has not been set up yet. Run grant first.")
+    _, target = _server_key_target(connection, host_id, server_key, f"Host {host_id} has not been set up yet. Run grant first.")
     try:
         new_token = issue_token(connection, host_id)
         client = _connect(target)
@@ -244,9 +240,7 @@ def rotate_host_token(connection, host_id: int, *, spec: InstallSpec = InstallSp
         raise
     connection.commit()
 
-def provision_or_rotate(connection, host_id: int, *, spec: InstallSpec = InstallSpec(),
-                        server_key: paramiko.PKey | None = None,
-) -> None:
+def provision_or_rotate(connection, host_id: int, *, spec: InstallSpec = InstallSpec(), server_key: paramiko.PKey | None = None) -> None:
     """The dashboard's "Provision token" button.
 
     A host that was never set up gets a grant as root; one that was already set
@@ -261,8 +255,7 @@ def _head_url(client: paramiko.SSHClient) -> str:
     """The API URL the host should report to: ROOTMAP_PUBLIC_URL if set, otherwise
     this server's address on the SSH connection plus the API port."""
     configured = os.environ.get("ROOTMAP_PUBLIC_URL")
-    if configured:
-        return configured.rstrip("/")
+    if configured: return configured.rstrip("/")
     local_ip = client.get_transport().sock.getsockname()[0]
     if ":" in local_ip:
         local_ip = f"[{local_ip}]"
@@ -275,8 +268,7 @@ def collect_host(connection, host_id: int, *, server_key: paramiko.PKey | None =
     The collector sends its report to the API with the host's own token, so the
     report is stored exactly like a scheduled one.
     """
-    host, target = _server_key_target(connection, host_id, server_key,
-                                      f"Host {host_id} has no token yet. Provision a token first.")
+    host, target = _server_key_target(connection, host_id, server_key, f"Host {host_id} has no token yet. Provision a token first.")
     client = _connect(target)
     try:
         command = (

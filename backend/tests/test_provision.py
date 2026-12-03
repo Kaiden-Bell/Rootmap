@@ -23,10 +23,9 @@ from src.auth.provision import (
     rotate_host_token,
 )
 
-
 @pytest.fixture
-def server_key(tmp_path):
-    return ssh_keys.load_or_create_server_key(tmp_path / "server_key")
+def server_key(server_key_file):
+    return ssh_keys.load_server_key(server_key_file)
 
 
 class FakeSSHClient:
@@ -62,19 +61,12 @@ class FakeSSHClient:
 
     def exec_command(self, command, **kwargs):
         FakeSSHClient.commands.append(command)
-        if command.startswith("ROOTMAP_HEAD_URL="):
-            return self._session(FakeSSHClient.collect_status, out=FakeSSHClient.collect_out,
-                                 err=b"rootmap-collect: not found",
-                                 finished=not FakeSSHClient.hang_collect)
-        if command.startswith("sudo"):
-            return self._session(1 if FakeSSHClient.fail_sudo else 0, on_stdin=None,
-                                 err=b"Sorry, try again.")
-        if command.startswith("install -d"):
-            return self._session(0)
+        if command.startswith("ROOTMAP_HEAD_URL="): return self._session(FakeSSHClient.collect_status, out=FakeSSHClient.collect_out, err=b"rootmap-collect: not found", finished=not FakeSSHClient.hang_collect)
+        if command.startswith("sudo"): return self._session(1 if FakeSSHClient.fail_sudo else 0, on_stdin=None, err=b"Sorry, try again.")
+        if command.startswith("install -d"): return self._session(0)
         if command.startswith("umask 077 && cat"):
             status = 1 if FakeSSHClient.fail_install else 0
-            return self._session(status, on_stdin=FakeSSHClient.tokens.append,
-                                 err=b"permission denied")
+            return self._session(status, on_stdin=FakeSSHClient.tokens.append, err=b"permission denied")
         if command.startswith("sha256sum"):
             content = FakeSSHClient.tokens[-1] if FakeSSHClient.tokens else b""
             digest = "0" * 64 if FakeSSHClient.corrupt_hash else hashlib.sha256(content).hexdigest()
@@ -90,13 +82,11 @@ class FakeSSHClient:
     def close(self):
         pass
 
-
 class _Transport:
     class sock:
         @staticmethod
         def getsockname():
             return ("10.0.0.1", 50000)
-
 
 class _Channel:
     def __init__(self, status, finished=True):
@@ -115,7 +105,6 @@ class _Channel:
     def close(self):
         self.closed = True
 
-
 class _Stream:
     def __init__(self, channel, data=b"", on_write=None):
         self.channel = channel
@@ -129,7 +118,6 @@ class _Stream:
 
     def read(self):
         return self._data
-
 
 @pytest.fixture
 def fake_ssh(monkeypatch):
@@ -149,7 +137,6 @@ def fake_ssh(monkeypatch):
     monkeypatch.setattr(prov.paramiko, "SSHClient", FakeSSHClient)
     return FakeSSHClient
 
-
 def add_host(conn, *, active=True) -> int:
     host_id = conn.execute(
         """
@@ -159,36 +146,30 @@ def add_host(conn, *, active=True) -> int:
         (active,),
     ).fetchone()["host_id"]
     conn.commit()
-    return host_id
 
+    return host_id
 
 def token_count(conn, host_id) -> int:
     return conn.execute(
         "SELECT count(*) AS n FROM host_tokens WHERE host_id = %s", (host_id,)
     ).fetchone()["n"]
 
-
 def ssh_username(conn, host_id):
     return conn.execute(
         "SELECT ssh_username FROM hosts WHERE host_id = %s", (host_id,)
     ).fetchone()["ssh_username"]
 
-
 def grant(conn, host_id, server_key, **kw):
     kw.setdefault("ssh_user", "admin")
     provision_host(conn, host_id, server_key=server_key, **kw)
 
-
 # --- SSH safety (no DB) ------------------------------------------------------
-
-
 def test_host_keys_are_checked_and_unknown_keys_rejected(fake_ssh, server_key):
     prov._connect(SSHTarget("10.0.0.5", 22, "admin", pkey=server_key))
 
     assert fake_ssh.loaded_system_keys is True
     assert isinstance(fake_ssh.policy, paramiko.RejectPolicy)
     assert not isinstance(fake_ssh.policy, paramiko.AutoAddPolicy)
-
 
 def test_login_uses_only_the_rootmap_key(fake_ssh, server_key):
     prov._connect(SSHTarget("10.0.0.5", 22, "admin", pkey=server_key))
@@ -198,19 +179,16 @@ def test_login_uses_only_the_rootmap_key(fake_ssh, server_key):
     assert kwargs["look_for_keys"] is False and kwargs["allow_agent"] is False
     assert "password" not in kwargs and "key_filename" not in kwargs
 
-
 def test_rejected_login_says_where_the_key_goes(fake_ssh, server_key):
     fake_ssh.fail_key_login = True
 
     with pytest.raises(prov.SSHAuthError, match="admin's ~/.ssh/authorized_keys"):
         prov._connect(SSHTarget("10.0.0.5", 22, "admin", pkey=server_key))
 
-
 def test_target_repr_hides_the_key(server_key):
     text = repr(SSHTarget("10.0.0.5", 22, "admin", pkey=server_key))
 
     assert server_key.get_base64() not in text
-
 
 def test_install_command_is_atomic_and_private():
     cmd = _install_command(InstallSpec())
@@ -219,18 +197,15 @@ def test_install_command_is_atomic_and_private():
     assert "chmod 600 /etc/rootmap/token.tmp" in cmd
     assert cmd.endswith("mv /etc/rootmap/token.tmp /etc/rootmap/token")
 
-
 def test_token_dir_is_created_with_passwordless_sudo_and_owned_by_the_ssh_user():
     assert _token_dir_command("admin", InstallSpec()) == (
         "sudo -n install -d -m 700 -o admin /etc/rootmap"
     )
 
-
 def test_root_creates_token_dir_without_sudo():
     assert _token_dir_command("root", InstallSpec()) == (
         "install -d -m 700 -o root /etc/rootmap"
     )
-
 
 @pytest.mark.parametrize(
     "path",
@@ -240,10 +215,7 @@ def test_unsafe_token_paths_are_rejected(path):
     with pytest.raises(ProvisionError):
         _install_command(InstallSpec(token_path=path))
 
-
 # --- grant (DB) --------------------------------------------------------------
-
-
 @pytest.mark.db
 def test_grant_installs_token_and_stores_only_its_hash(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -257,7 +229,6 @@ def test_grant_installs_token_and_stores_only_its_hash(db, fake_ssh, server_key)
     assert [r["token_hash"] for r in stored] == [hash_token(token)]
     assert authenticate(db, token) is not None
 
-
 @pytest.mark.db
 def test_grant_logs_in_once_with_the_server_key_and_records_ssh_user(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -269,7 +240,6 @@ def test_grant_logs_in_once_with_the_server_key_and_records_ssh_user(db, fake_ss
     assert fake_ssh.commands[0] == "sudo -n install -d -m 700 -o admin /etc/rootmap"
     assert not any("authorized_keys" in cmd for cmd in fake_ssh.commands)
     assert ssh_username(db, host_id) == "admin"
-
 
 @pytest.mark.db
 def test_sudo_failure_stops_before_anything_is_installed(db, fake_ssh, server_key):
@@ -283,7 +253,6 @@ def test_sudo_failure_stops_before_anything_is_installed(db, fake_ssh, server_ke
     assert token_count(db, host_id) == 0
     assert ssh_username(db, host_id) is None
 
-
 @pytest.mark.db
 def test_failed_install_leaves_no_token_behind(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -294,7 +263,6 @@ def test_failed_install_leaves_no_token_behind(db, fake_ssh, server_key):
 
     assert token_count(db, host_id) == 0
 
-
 @pytest.mark.db
 def test_hash_mismatch_leaves_no_token_behind(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -304,7 +272,6 @@ def test_hash_mismatch_leaves_no_token_behind(db, fake_ssh, server_key):
         grant(db, host_id, server_key)
 
     assert token_count(db, host_id) == 0
-
 
 @pytest.mark.db
 def test_failed_key_login_rolls_back(db, fake_ssh, server_key):
@@ -318,7 +285,6 @@ def test_failed_key_login_rolls_back(db, fake_ssh, server_key):
     assert token_count(db, host_id) == 0
     assert ssh_username(db, host_id) is None
 
-
 @pytest.mark.db
 def test_root_grant_skips_sudo(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -327,7 +293,6 @@ def test_root_grant_skips_sudo(db, fake_ssh, server_key):
 
     assert fake_ssh.commands[0] == "install -d -m 700 -o root /etc/rootmap"
     assert ssh_username(db, host_id) == "root"
-
 
 @pytest.mark.db
 def test_missing_server_key_is_a_clear_error(db, fake_ssh, tmp_path, monkeypatch):
@@ -340,7 +305,6 @@ def test_missing_server_key_is_a_clear_error(db, fake_ssh, tmp_path, monkeypatch
     assert not (tmp_path / "missing").exists()  # not generated on the fly
     assert fake_ssh.connects == []
 
-
 @pytest.mark.db
 def test_grant_refuses_when_an_active_token_exists(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -348,7 +312,6 @@ def test_grant_refuses_when_an_active_token_exists(db, fake_ssh, server_key):
 
     with pytest.raises(ProvisionError, match="rotate"):
         grant(db, host_id, server_key)
-
 
 @pytest.mark.db
 def test_inactive_host_is_refused(db, fake_ssh, server_key):
@@ -359,17 +322,13 @@ def test_inactive_host_is_refused(db, fake_ssh, server_key):
 
     assert fake_ssh.connects == []
 
-
 # --- rotate (DB) -------------------------------------------------------------
-
-
 @pytest.mark.db
 def test_rotate_needs_a_granted_host(db, fake_ssh, server_key):
     host_id = add_host(db)
 
     with pytest.raises(ProvisionError, match="Run grant first"):
         rotate_host_token(db, host_id, server_key=server_key)
-
 
 @pytest.mark.db
 def test_rotate_uses_server_key_and_stored_user(db, fake_ssh, server_key):
@@ -382,7 +341,6 @@ def test_rotate_uses_server_key_and_stored_user(db, fake_ssh, server_key):
     (conn,) = fake_ssh.connects
     assert conn["username"] == "admin" and conn["pkey"] is server_key
     assert "password" not in conn
-
 
 @pytest.mark.db
 def test_rotation_keeps_old_token_until_new_one_is_installed(db, fake_ssh, server_key):
@@ -403,10 +361,7 @@ def test_rotation_keeps_old_token_until_new_one_is_installed(db, fake_ssh, serve
     assert authenticate(db, new_token) is not None
     assert new_token != old_token
 
-
 # --- dashboard: provision token (DB) -----------------------------------------
-
-
 @pytest.mark.db
 def test_dashboard_provision_grants_as_root_with_the_server_key(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -421,7 +376,6 @@ def test_dashboard_provision_grants_as_root_with_the_server_key(db, fake_ssh, se
     assert ssh_username(db, host_id) == "root"
     assert authenticate(db, fake_ssh.tokens[-1].decode()) is not None
 
-
 @pytest.mark.db
 def test_dashboard_provision_rotates_a_host_that_is_already_set_up(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -433,7 +387,6 @@ def test_dashboard_provision_rotates_a_host_that_is_already_set_up(db, fake_ssh,
     assert authenticate(db, old_token) is None
     assert authenticate(db, fake_ssh.tokens[-1].decode()) is not None
 
-
 @pytest.mark.db
 def test_dashboard_provision_explains_a_missing_key(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -443,14 +396,10 @@ def test_dashboard_provision_explains_a_missing_key(db, fake_ssh, server_key):
         provision_or_rotate(db, host_id, server_key=server_key)
     assert token_count(db, host_id) == 0
 
-
 # --- dashboard: collect now (DB) ---------------------------------------------
-
-
 def set_ssh_user(conn, host_id, user="root"):
     conn.execute("UPDATE hosts SET ssh_username = %s WHERE host_id = %s", (user, host_id))
     conn.commit()
-
 
 @pytest.mark.db
 def test_collect_needs_a_provisioned_host(db, fake_ssh, server_key):
@@ -458,7 +407,6 @@ def test_collect_needs_a_provisioned_host(db, fake_ssh, server_key):
 
     with pytest.raises(ProvisionError, match="Provision a token first"):
         collect_host(db, host_id, server_key=server_key)
-
 
 @pytest.mark.db
 def test_collect_runs_the_collector_with_the_head_url(db, fake_ssh, server_key, monkeypatch):
@@ -476,7 +424,6 @@ def test_collect_runs_the_collector_with_the_head_url(db, fake_ssh, server_key, 
     ]
     assert result == {"scan_id": 7, "message": "Report accepted (scan 7)."}
 
-
 @pytest.mark.db
 def test_collect_uses_the_configured_public_url(db, fake_ssh, server_key, monkeypatch):
     monkeypatch.setenv("ROOTMAP_PUBLIC_URL", "https://rootmap.lab/")
@@ -487,7 +434,6 @@ def test_collect_uses_the_configured_public_url(db, fake_ssh, server_key, monkey
 
     assert fake_ssh.commands[0].startswith("ROOTMAP_HEAD_URL=https://rootmap.lab ")
 
-
 @pytest.mark.db
 def test_collect_explains_a_missing_collector(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -497,7 +443,6 @@ def test_collect_explains_a_missing_collector(db, fake_ssh, server_key):
     with pytest.raises(ProvisionError, match="install_client.sh"):
         collect_host(db, host_id, server_key=server_key)
 
-
 @pytest.mark.db
 def test_collect_surfaces_the_collector_error(db, fake_ssh, server_key):
     host_id = add_host(db)
@@ -506,7 +451,6 @@ def test_collect_surfaces_the_collector_error(db, fake_ssh, server_key):
 
     with pytest.raises(ProvisionError, match="exit 1"):
         collect_host(db, host_id, server_key=server_key)
-
 
 @pytest.mark.db
 def test_collect_gives_up_on_a_hung_collector(db, fake_ssh, server_key, monkeypatch):
