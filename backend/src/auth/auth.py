@@ -1,7 +1,7 @@
 """Token management and authentication utilities (the "Token Manager").
 
 Clients authenticate with ``Authorization: Bearer <token>``. Tokens are
-256-bit random values, only ``sha256(token)`` is stored in ``host_tokens`` 
+256-bit random values, only ``sha256(token)`` is stored in ``host_tokens``
 the plaintext is shown exactly once, when issued.
 Lookup is by hash (indexed via the UNIQUE column), not by scanning rows.
 

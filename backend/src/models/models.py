@@ -1,8 +1,7 @@
 """Pydantic request/response contracts for the RootMap backend.
 
-The report model mirrors the JSON written by ``host_scripts/system_collector.py``
-so the collector can stay unchanged; aliases map its display-style keys to
-snake_case Python attributes.
+The report model covers the parts of the client's ``collector.py`` output that the
+backend uses.
 """
 
 import hashlib

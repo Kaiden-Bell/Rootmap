@@ -1,10 +1,11 @@
+import asyncio
 import hashlib
 import hmac
 import secrets
 from contextlib import asynccontextmanager
 from typing import Annotated
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from src.auth import get_current_client, revoke_host_tokens, ssh_keys
 from src.auth.provision import ProvisionError, collect_host, provision_or_rotate
@@ -14,6 +15,7 @@ from src.models.models import ClientIdentity, ReportCreated, SystemReport
 
 # Set the number of password hashes
 PASSWORD_HASH_ROUNDS = 100_000
+CONNECTIVITY_CONCURRENCY = 64
 
 # Hash password
 def hash_password(password: str, salt: str | None = None) -> str:
@@ -62,10 +64,12 @@ def initialize_database() -> None:
             ON CONFLICT (role_name) DO NOTHING
             """
         )
+        connection.execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
         connection.execute(
             """
             INSERT INTO users (username, password_hash, role_name, must_change_pw)
-            VALUES (%s, %s, 'admin', TRUE)
+            SELECT %s, %s, 'admin', TRUE
+            WHERE NOT EXISTS (SELECT 1 FROM users WHERE role_name = 'admin')
             ON CONFLICT (username) DO NOTHING
             """,
             ("Admin", hash_password("Password")),
@@ -75,6 +79,7 @@ def initialize_database() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     initialize_database()
+    app.state.connectivity_semaphore = asyncio.Semaphore(CONNECTIVITY_CONCURRENCY)
     yield
 
 # Create the API app
@@ -91,6 +96,18 @@ HOST_COLUMNS = (
 class LoginRequest(BaseModel):
     username: Annotated[str, Field(min_length=1)]
     password: Annotated[str, Field(min_length=1)]
+
+class UserCreateRequest(BaseModel):
+    username: Annotated[str, Field(min_length=1, max_length=64)]
+
+    @field_validator("username")
+    @classmethod
+    def username_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Username cannot be blank.")
+        return value
+
 
 # Define the password-change request fields
 class PasswordChangeRequest(BaseModel):
@@ -119,6 +136,33 @@ class HostStatusInput(BaseModel):
     is_active: bool
 
 
+async def ssh_port_status(host_ip: str, ssh_port: int) -> str:
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(host_ip, ssh_port), timeout=1
+        )
+        writer.close()
+        await writer.wait_closed()
+        return "online"
+    except (OSError, TimeoutError):
+        return "offline"
+
+
+async def hosts_with_connectivity(
+    hosts: list[dict[str, int | str | bool | None]],
+) -> list[dict[str, int | str | bool | None]]:
+    async def check_host(
+        host: dict[str, int | str | bool | None],
+    ) -> dict[str, int | str | bool | None]:
+        async with app.state.connectivity_semaphore:
+            connection_status = await ssh_port_status(
+                str(host["ip"]), int(host["ssh_port"])
+            )
+        return {**host, "connection_status": connection_status}
+
+    return list(await asyncio.gather(*(check_host(host) for host in hosts)))
+
+
 # Check if API is running
 @app.get("/")
 async def read_root() -> dict[str, str]:
@@ -140,10 +184,174 @@ async def login(request: LoginRequest) -> dict[str, str | bool]:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Username or password is incorrect.",
         )
+    access_token = secrets.token_urlsafe(32)
+    with connect_to_database() as connection:
+        connection.execute("DELETE FROM user_sessions WHERE expires_at <= now()")
+        connection.execute(
+            """
+            INSERT INTO user_sessions (user_id, token_hash, expires_at)
+            SELECT user_id, %s, now() + interval '8 hours'
+            FROM users WHERE username = %s
+            """,
+            (hashlib.sha256(access_token.encode("utf-8")).hexdigest(), request.username),
+        )
+
     return {
         "username": request.username,
         "must_change_password": bool(user["must_change_password"]),
+        "access_token": access_token,
     }
+
+def require_admin(
+    authorization: Annotated[str | None, Header()] = None,
+) -> int:
+    scheme, separator, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not separator or not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in to manage users.",
+        )
+
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with connect_to_database() as connection:
+        user = connection.execute(
+            """
+            SELECT u.user_id, u.must_change_pw
+            FROM user_sessions AS s
+            JOIN users AS u ON u.user_id = s.user_id
+            WHERE s.token_hash = %s
+              AND s.expires_at > now()
+              AND u.role_name = 'admin'
+            """,
+            (token_hash,),
+        ).fetchone()
+
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your session is invalid or expired. Sign in again.",
+        )
+    if user["must_change_pw"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Change your password before managing users.",
+        )
+    return user["user_id"]
+
+
+@app.post("/api/logout")
+async def logout(
+    authorization: Annotated[str, Header()],
+    _: Annotated[int, Depends(require_admin)],
+) -> dict[str, str]:
+    token = authorization.partition(" ")[2]
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with connect_to_database() as connection:
+        connection.execute(
+            "DELETE FROM user_sessions WHERE token_hash = %s", (token_hash,)
+        )
+    return {"message": "Signed out."}
+
+
+@app.get("/api/users")
+async def list_users(
+    _: Annotated[int, Depends(require_admin)],
+) -> list[dict[str, int | str]]:
+    with connect_to_database() as connection:
+        rows = connection.execute(
+            "SELECT user_id AS id, username FROM users ORDER BY username"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/users", status_code=status.HTTP_201_CREATED)
+async def create_user(
+    request: UserCreateRequest,
+    _: Annotated[int, Depends(require_admin)],
+) -> dict[str, int | str]:
+    try:
+        with connect_to_database() as connection:
+            row = connection.execute(
+                """
+                INSERT INTO users (username, password_hash, role_name, must_change_pw)
+                VALUES (%s, %s, 'admin', TRUE)
+                RETURNING user_id AS id, username
+                """,
+                (request.username, hash_password("Password")),
+            ).fetchone()
+    except psycopg.errors.UniqueViolation as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A user with this username already exists.",
+        ) from error
+    return dict(row)
+
+
+@app.patch("/api/users/me")
+async def update_own_username(
+    request: UserCreateRequest,
+    admin_user_id: Annotated[int, Depends(require_admin)],
+) -> dict[str, int | str]:
+    try:
+        with connect_to_database() as connection:
+            row = connection.execute(
+                """
+                UPDATE users
+                SET username = %s
+                WHERE user_id = %s
+                RETURNING user_id AS id, username
+                """,
+                (request.username, admin_user_id),
+            ).fetchone()
+    except psycopg.errors.UniqueViolation as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A user with this username already exists.",
+        ) from error
+
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+    return dict(row)
+
+
+@app.delete("/api/users/{user_id}")
+async def delete_user(
+    user_id: int,
+    admin_user_id: Annotated[int, Depends(require_admin)],
+) -> dict[str, str]:
+    if user_id == admin_user_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You cannot remove your own account.",
+        )
+
+    with connect_to_database() as connection:
+        connection.execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
+        user = connection.execute(
+            "SELECT user_id FROM users WHERE user_id = %s",
+            (user_id,),
+        ).fetchone()
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found.",
+            )
+
+        admin_count = connection.execute(
+            "SELECT count(*) AS total FROM users WHERE role_name = 'admin'"
+        ).fetchone()["total"]
+        if admin_count <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The last administrator account cannot be removed.",
+            )
+        connection.execute("DELETE FROM users WHERE user_id = %s", (user_id,))
+
+    return {"message": "User removed."}
+
 
 # Change account password
 @app.post("/api/change-password")
@@ -176,45 +384,11 @@ async def change_password(request: PasswordChangeRequest) -> dict[str, str]:
 # Return saved hosts
 @app.get("/api/hosts")
 async def list_hosts() -> list[dict[str, int | str | bool | None]]:
-    
     with connect_to_database() as connection:
         rows = connection.execute(
             f"SELECT {HOST_COLUMNS} FROM hosts ORDER BY host_id DESC"
         ).fetchall()
-    return [dict(row) for row in rows]
-
-
-@app.get("/init-request/")
-async def read_request(timer_status: int, token_value: str):
-    return {"timer_status": timer_status, "token_value": token_value}
-
-@app.post("/client-report")
-async def receive_report(payload: dict):
-    # 1. VIEW DATA ON SERVER SIDE: This prints the incoming JSON to your console
-    print("\n================ RECEIVED POST DATA ================")
-    print(payload)
-    print("====================================================\n")
-    
-    # 2. UPDATE HOST DATA
-    with connect_to_database() as connection:
-        connection.execute(
-            """
-            UPDATE hosts SET 
-            host_name = %s,
-            operating_system = %s,
-            os_release = %s,
-            subnet_mask = %s,
-            is_active = TRUE
-            WHERE host_name = %s
-            """,
-            (
-                payload["host"]["hostname"],
-                payload["host"]["os"],
-                payload["host"]["os_version"],
-                payload["host"]["ip_addresses"][0]["prefix"],
-                payload["host"]["hostname"],
-            ),
-        )
+    return await hosts_with_connectivity([dict(row) for row in rows])
 
 # Receive a collector report from an authenticated host.
 # The host is taken from the token only, so a report can't name another host.
@@ -229,6 +403,10 @@ def create_report(report: SystemReport, client: ClientIdentity = Depends(get_cur
     prefix = physical[0].prefix if physical else None
 
     with connect_to_database() as connection:
+        host = connection.execute(
+            "SELECT host_ip FROM hosts WHERE host_id = %s", (client.host_id,)
+        ).fetchone()
+        # COALESCE: a value the collector couldn't read doesn't erase the saved one.
         connection.execute(
             """
             UPDATE hosts
@@ -266,7 +444,7 @@ async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
             detail=_host_conflict_message(error),
         ) from error
 
-    return dict(row)
+    return (await hosts_with_connectivity([dict(row)]))[0]
 
 
 # Edit a host. A changed IP means the token and SSH user belong to the old
@@ -314,7 +492,33 @@ async def update_host(
             detail=_host_conflict_message(error),
         ) from error
 
-    return dict(row)
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Host not found.",
+        )
+
+    return (await hosts_with_connectivity([dict(row)]))[0]
+
+
+@app.delete("/api/hosts/{host_id}")
+async def delete_host(
+    host_id: int,
+    _: Annotated[int, Depends(require_admin)],
+) -> dict[str, str]:
+    with connect_to_database() as connection:
+        row = connection.execute(
+            "DELETE FROM hosts WHERE host_id = %s RETURNING host_id",
+            (host_id,),
+        ).fetchone()
+
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Host not found.",
+        )
+
+    return {"message": "Host removed."}
 
 
 # Activate or deactivate a host. Deactivating revokes its tokens, so turning it
@@ -341,7 +545,7 @@ async def update_host_status(host_id: int, host_status: HostStatusInput) -> dict
             detail="Host not found.",
         )
 
-    return dict(row)
+    return (await hosts_with_connectivity([dict(row)]))[0]
 
 
 # The server's SSH public key, for the admin to install on each host by hand.
@@ -392,5 +596,5 @@ def _host_conflict_message(error: psycopg.errors.UniqueViolation) -> str:
     constraint = error.diag.constraint_name or ""
     if "host_name" in constraint: return "A host with this hostname is already registered."
     if "host_ip" in constraint: return "A host with this IP address is already registered."
-    
+
     return "A host with this hostname or IP address is already registered."

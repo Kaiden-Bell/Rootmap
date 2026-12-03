@@ -1,5 +1,4 @@
 import hashlib
-import json
 
 import pytest
 from pydantic import ValidationError
@@ -10,70 +9,62 @@ from src.models.models import (
     SystemReport,
 )
 
-# Exactly what host_scripts/system_collector.py writes (see design.md).
+# The parts of the client's collector.py output that matter here.
 COLLECTOR_OUTPUT = {
-    "Operating System": "Ubuntu",
-    "OS Release": "22.04.3 LTS (Jammy Jellyfish)",
-    "Hostname": "hatchery",
-    "IP Address": "192.168.220.76",
-    "Subnet Mask": "24",
+    "host": {
+        "hostname": "hatchery",
+        "os": "Ubuntu",
+        "os_version": "22.04",
+        "ip_addresses": [
+            {"interface": "docker0", "ip": "172.17.0.1", "prefix": 16, "virtual": True},
+            {"interface": "eth0", "ip": "10.0.0.5", "prefix": 24, "virtual": False},
+        ],
+    },
+    "listening": [],
+    "errors": [],
 }
 
 
-def test_accepts_collector_output_with_original_keys():
+def with_address(**override):
+    address = {"interface": "eth0", "ip": "10.0.0.5", "prefix": 24} | override
+    return {"host": {"hostname": "h", "ip_addresses": [address]}}
+
+
+def test_accepts_collector_output():
     r = SystemReport.model_validate(COLLECTOR_OUTPUT)
-    assert r.operating_system == "Ubuntu"
-    assert r.hostname == "hatchery"
-    assert str(r.ip_address) == "192.168.220.76"
-    assert r.subnet_mask == 24  # "24" string coerced to int prefix length
+    assert r.host.hostname == "hatchery"
+    assert r.host.os == "Ubuntu"
+    assert r.host.os_version == "22.04"
 
 
-def test_accepts_snake_case_names():
-    r = SystemReport(
-        operating_system="Debian",
-        os_release="12",
-        hostname="h",
-        ip_address="10.0.0.1",
-        subnet_mask=8,
+def test_prefix_comes_from_the_matching_address():
+    host = SystemReport.model_validate(COLLECTOR_OUTPUT).host
+    assert host.prefix_for("10.0.0.5") == 24
+    assert host.prefix_for("10.9.9.9") is None
+
+
+def test_values_the_collector_could_not_read_are_accepted():
+    r = SystemReport.model_validate(
+        {"host": {"hostname": None, "os": None, "os_version": None, "ip_addresses": []}}
     )
-    assert r.subnet_mask == 8
-
-
-def test_roundtrip_serializes_to_original_keys():
-    r = SystemReport.model_validate(COLLECTOR_OUTPUT)
-    assert r.model_dump(mode="json") == COLLECTOR_OUTPUT | {"Subnet Mask": 24}
-    # JSON-safe for the JSONB column, and re-validatable.
-    assert SystemReport.model_validate(json.loads(r.model_dump_json())) == r
-
-
-@pytest.mark.parametrize("missing", list(COLLECTOR_OUTPUT))
-def test_missing_field_rejected(missing):
-    body = {k: v for k, v in COLLECTOR_OUTPUT.items() if k != missing}
-    with pytest.raises(ValidationError):
-        SystemReport.model_validate(body)
-
-
-def test_unknown_field_rejected():
-    with pytest.raises(ValidationError):
-        SystemReport.model_validate(COLLECTOR_OUTPUT | {"Extra": "x"})
+    assert r.host.os is None
 
 
 @pytest.mark.parametrize(
-    "override",
+    "body",
     [
-        {"IP Address": "XXX.XXX.XXX.XXX"},  # collector's failure placeholder
-        {"IP Address": "999.1.1.1"},
-        {"Subnet Mask": ""},  # collector leaves "" if the `ip` lookup fails
-        {"Subnet Mask": "255.255.255.0"},  # dotted mask, not a prefix length
-        {"Subnet Mask": "33"},
-        {"Subnet Mask": "-1"},
-        {"Hostname": ""},
-        {"Hostname": "   "},
+        {},
+        {"host": None},
+        {"Operating System": "Ubuntu", "Hostname": "old-format"},
+        with_address(ip="999.1.1.1"),
+        with_address(prefix=33),
+        with_address(prefix=-1),
+        {"host": {"os": "x" * 256}},
     ],
 )
-def test_invalid_values_rejected(override):
+def test_invalid_reports_rejected(body):
     with pytest.raises(ValidationError):
-        SystemReport.model_validate(COLLECTOR_OUTPUT | override)
+        SystemReport.model_validate(body)
 
 
 def test_script_response_sha256_matches_content():
