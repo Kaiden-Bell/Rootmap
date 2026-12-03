@@ -17,6 +17,8 @@ cd "$CLIENT_DIR" && exec /usr/local/bin/uv run --frozen --quiet rootmap-client "
 EOF
 chmod 755 /usr/local/bin/rootmap-collect
 
+mkdir -p /etc/rootmap
+
 # The collector reads its settings from environment variables:
 #   ROOTMAP_HEAD_URL        base URL of the head node API (port 2005)
 #   ROOTMAP_TOKEN_FILE      token installed by "Provision token" (default /etc/rootmap/token)

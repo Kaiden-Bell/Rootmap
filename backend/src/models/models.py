@@ -26,24 +26,134 @@ class IpAddress(BaseModel):
     virtual: bool = False
 
 
+class HostsFileEntry(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    ip: str
+    names: list[str] = []
+
+
 class HostInfo(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
     host_id: str | None = None
     hostname: Annotated[str, StringConstraints(min_length=1, max_length=253)]
+    fqdn: str | None = None
     os: str | None = None
     os_version: str | None = None
+    os_pretty: str | None = None
+    kernel: str | None = None
+    python_version: str | None = None
+    script_version: str | None = None
+    collected_at: int | None = None
     ip_addresses: list[IpAddress] = []
+    ips: list[str] = []
+    hosts_file: list[HostsFileEntry] = []
+
+
+class ListeningSocket(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    proto: str
+    state: str
+    address: str
+    port: int | None = None
+    loopback_only: bool = False
+    process: str | None = None
+    pid: int | None = None
+
+
+class OutboundConnection(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    local_ip: str
+    local_port: int | None = None
+    remote_ip: str
+    remote_port: int
+    process: str | None = None
+    pid: int | None = None
+    count: int = 1
+
+
+class FstabNfs(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    server: str
+    remote_path: str
+    mount_point: str
+    options: str = ""
+    on_demand: bool = False
+    line: int
+    text: str
+
+
+class ActiveNfs(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    server: str
+    remote_path: str
+    mount_point: str
+
+
+class NfsExport(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    path: str
+    clients: list[str] = []
+    line: int
+    text: str
+
+
+class CronJob(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    path: str
+    line: int
+    schedule: str
+    user: str | None = None
+    command: str
+    remote_hosts: list[str] = []
+
+
+class ConfigTarget(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    host: str
+    port: int
+    directive: str
+    line: int
+    text: str
+
+
+class ConfigFile(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    path: str
+    service: str
+    targets: list[ConfigTarget] = []
+
+
+class VersionInfo(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    installed: bool
+    version: str | None = None
+
+
+class Artifact(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    path: str
+    status: str
+    sha256: str | None = None
 
 
 class SystemReport(BaseModel):
     """Body of ``POST /reports``: the JSON produced by ``collector.collect()``.
 
-    Only the fields the backend uses are declared. Everything else the collector
-    sends (sockets, NFS, cron, configs, versions, artifacts, errors) is ignored
-    for now, so adding collector fields won't cause 422s.
+    Unknown keys are still ignored, so adding collector fields won't cause 422s.
     """
     model_config = ConfigDict(extra="ignore")
     host: HostInfo
+    listening: list[ListeningSocket] = []
+    connections: list[OutboundConnection] = []
+    fstab_nfs: list[FstabNfs] = []
+    active_nfs: list[ActiveNfs] = []
+    exports: list[NfsExport] = []
+    cron: list[CronJob] = []
+    configs: list[ConfigFile] = []
+    versions: dict[str, VersionInfo] = {}
+    artifacts: list[Artifact] = []
+    errors: list[str] = []
+
 
 class ReportCreated(BaseModel):
     """Response of ``POST /reports`` (``201``). The report is recorded as a scan row."""
