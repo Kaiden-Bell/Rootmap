@@ -123,6 +123,6 @@ To add a client:
      (answer "yes" to the fingerprint prompt):
        ssh -i $SSH_KEY root@<client_ip> true
 
-  3. On the dashboard (http://$IP:5173): add the host, then click
+  3. On the dashboard: add the host, then click
      "Provision token", then "Collect now".
 EOF

@@ -18,24 +18,20 @@ type Host = {
   collection_interval: number;
   is_active: boolean;
   ssh_port: number;
-  // Account the server logs in as; set once a token has been provisioned
   ssh_username: string | null;
 };
 
-// The server's SSH key, installed by hand on each host
 type SshKey = {
   public_key: string;
   fingerprint: string;
   path: string;
 };
 
-// Result of running the collector on a host
 type CollectResult = {
   scan_id: number | null;
   message: string;
 };
 
-// Host action in progress, used to disable that row's buttons
 type HostAction = "status" | "token" | "collect";
 
 //result of checking a users login
