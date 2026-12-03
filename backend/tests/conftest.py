@@ -15,11 +15,28 @@ import uuid
 
 import psycopg
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from src.db.connection import get_connection
 from src.db.init_db import init_db
+
+
+@pytest.fixture
+def server_key_file(tmp_path):
+    """A server key on disk, like the one install_backend.sh creates."""
+    path = tmp_path / "id_ed25519"
+    path.write_bytes(
+        Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.OpenSSH,
+            serialization.NoEncryption(),
+        )
+    )
+    path.chmod(0o600)
+    return path
 
 
 @pytest.fixture

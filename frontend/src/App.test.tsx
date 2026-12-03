@@ -21,8 +21,16 @@ const webHost: Host = {
   os_release: "20.04",
   subnet_mask: 24,
   collection_interval: 60,
+  is_active: true,
   ssh_port: 22,
   connection_status: "online",
+  ssh_username: null,
+};
+
+const sshKey = {
+  public_key: "ssh-ed25519 AAAAtest rootmap-head",
+  fingerprint: "SHA256:test",
+  path: "/root/.config/rootmap/id_ed25519",
 };
 
 const dbHost: Host = {
@@ -515,7 +523,8 @@ describe("host management", () => {
         json: async () => ({ username: "admin", must_change_password: false }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [] })
-      .mockResolvedValueOnce({ ok: true, json: async () => webHost });
+      .mockResolvedValueOnce({ ok: true, json: async () => webHost })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
@@ -529,7 +538,20 @@ describe("host management", () => {
     await user.click(screen.getByRole("button", { name: "Register host" }));
 
     expect(await screen.findByText("web-01")).toBeTruthy();
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts", {
+    const notice = screen.getByText(/Added web-01 as host ID/).closest('[role="status"]')!;
+    expect(notice.textContent).toContain("Added web-01 as host ID 1.");
+    expect(await screen.findByText(/ssh-ed25519 AAAAtest rootmap-head/)).toBeTruthy();
+    expect(notice.textContent).toContain(
+      "ssh -i /root/.config/rootmap/id_ed25519 root@10.0.0.5 true",
+    );
+    expect(notice.textContent).toContain("Provision token");
+    expect(notice.textContent).not.toContain("grant --host-id");
+    expect(screen.getByRole("columnheader", { name: "ID" })).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith("/api/ssh-key", {
+      method: "GET",
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/hosts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -630,6 +652,7 @@ describe("host management", () => {
     await user.click(screen.getByRole("button", { name: "Export CSV" }));
 
     const csv = await createObjectURL.mock.calls[0][0].text();
+    expect(csv.split("\n")[0]).toMatch(/^"?ID"?,/);
     expect(csv).toContain("db-01");
     expect(csv).not.toContain("web-01");
     expect(csv).not.toContain("Monitoring");
@@ -781,5 +804,87 @@ describe("host management", () => {
     await user.click(screen.getByRole("button", { name: "Register host" }));
 
     expect(await screen.findByText("Request failed (502).")).toBeTruthy();
+  });
+
+  it("provisions a token from the hosts table", async () => {
+    const user = userEvent.setup();
+    const provisionedHost = { ...webHost, ssh_username: "root" };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ username: "admin", must_change_password: false }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => provisionedHost });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await openHosts(user);
+    await screen.findByText("web-01");
+    expect(
+      screen.getByRole("button", { name: "Collect now from web-01" }).hasAttribute("disabled"),
+    ).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Provision token for web-01" }));
+
+    expect(await screen.findByText("Token installed on web-01.")).toBeTruthy();
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(screen.getByRole("button", { name: "Rotate token for web-01" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Collect now from web-01" }).hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("shows why provisioning failed", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ username: "admin", must_change_password: false }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({ detail: "SSH login as root@10.0.0.5 was rejected." }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await openHosts(user);
+    await screen.findByText("web-01");
+    await user.click(screen.getByRole("button", { name: "Provision token for web-01" }));
+
+    expect(await screen.findByText("SSH login as root@10.0.0.5 was rejected.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Provision token for web-01" })).toBeTruthy();
+  });
+
+  it("collects from a provisioned host and shows the scan", async () => {
+    const user = userEvent.setup();
+    const provisionedHost = { ...webHost, ssh_username: "root" };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ username: "admin", must_change_password: false }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [provisionedHost] })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ scan_id: 12, message: "Report accepted (scan 12)." }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await openHosts(user);
+    await screen.findByText("web-01");
+    await user.click(screen.getByRole("button", { name: "Collect now from web-01" }));
+
+    expect(await screen.findByText("Collected web-01 (scan 12).")).toBeTruthy();
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1/collect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
   });
 });

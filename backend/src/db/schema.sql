@@ -10,20 +10,27 @@ CREATE TABLE IF NOT EXISTS hosts (
     host_id             INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     host_ip             VARCHAR(45)  NOT NULL UNIQUE,       -- IPv4 or IPv6
     host_name           VARCHAR(253) NOT NULL UNIQUE,
-    operating_system    VARCHAR(255) NOT NULL,       -- e.g. 'Ubuntu'
-    os_release          VARCHAR(255) NOT NULL,       -- e.g. '22.04.3 LTS (Jammy Jellyfish)'
+    operating_system    VARCHAR(255),                -- e.g. 'Ubuntu'; NULL until the host's first report
+    os_release          VARCHAR(255),                -- e.g. '22.04.3 LTS (Jammy Jellyfish)'
     subnet_mask         INTEGER CHECK (subnet_mask BETWEEN 0 AND 128), -- CIDR prefix length, e.g. 24 (NOT dotted-decimal)
     collection_interval INTEGER      NOT NULL DEFAULT 300, -- Time (s) between collections
     is_active           BOOLEAN      NOT NULL DEFAULT TRUE,
-    ssh_port            INTEGER      NOT NULL DEFAULT 22
+    ssh_port            INTEGER      NOT NULL DEFAULT 22,
+    ssh_username        VARCHAR(32)  -- set by `cli grant`; the server's key logs in as this user. No password is stored.
 );
+
+-- Bring older databases up to date (no-ops on a fresh one)
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS operating_system VARCHAR(255);
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS os_release VARCHAR(255);
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS subnet_mask INTEGER CHECK (subnet_mask BETWEEN 0 AND 128);
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS ssh_username VARCHAR(32);
 
 CREATE TABLE IF NOT EXISTS scripts (
     script_id      INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     script_name    VARCHAR(255) NOT NULL,
-    script_path    TEXT         NOT NULL,        
-    script_version VARCHAR(64)  NOT NULL,        
-    script_type    VARCHAR(64)  NOT NULL,        
+    script_path    TEXT         NOT NULL,
+    script_version VARCHAR(64)  NOT NULL,
+    script_type    VARCHAR(64)  NOT NULL,
     created_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
     is_active      BOOLEAN      NOT NULL DEFAULT TRUE
