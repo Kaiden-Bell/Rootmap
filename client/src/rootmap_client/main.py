@@ -66,7 +66,7 @@ def send_report(base_url: str, token: str, report: dict) -> int:
         )
     if response.status_code == 403: raise ClientError("Token is valid but not permitted to send reports (403).")
     if response.status_code == 422: raise ClientError(f"Server rejected the report (422): {response.text[:500]}")
-    
+
     raise ClientError(f"Unexpected response from server: {response.status_code}.")
 
 def main() -> int:

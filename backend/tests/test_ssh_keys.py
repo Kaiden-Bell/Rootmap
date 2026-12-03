@@ -39,4 +39,3 @@ def test_fingerprint_matches_openssh_format(server_key_file):
     expected = base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
 
     assert ssh_keys.fingerprint(key) == f"SHA256:{expected}"
-

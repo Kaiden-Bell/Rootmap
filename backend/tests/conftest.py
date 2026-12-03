@@ -68,3 +68,20 @@ def db(monkeypatch):
             sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema))
         )
         admin.close()
+
+
+@pytest.fixture
+def admin_headers(db):
+    def create_headers(client):
+        db.execute(
+            "UPDATE users SET must_change_pw = FALSE WHERE username = 'Admin'"
+        )
+        db.commit()
+        response = client.post(
+            "/api/login",
+            json={"username": "Admin", "password": "Password"},
+        )
+        assert response.status_code == 200
+        return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+    return create_headers
