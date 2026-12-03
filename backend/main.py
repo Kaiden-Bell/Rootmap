@@ -300,9 +300,7 @@ async def update_host(
 # Activate or deactivate a host. Deactivating revokes its tokens, so turning it
 # back on doesn't revive the old token; click "Rotate token" to issue a new one.
 @app.patch("/api/hosts/{host_id}/status")
-async def update_host_status(
-    host_id: int, host_status: HostStatusInput
-) -> dict[str, int | str | bool | None]:
+async def update_host_status(host_id: int, host_status: HostStatusInput) -> dict[str, int | str | bool | None]:
     with connect_to_database() as connection:
         row = connection.execute(
             f"""
@@ -330,7 +328,7 @@ async def update_host_status(
 @app.get("/api/ssh-key")
 def get_ssh_key() -> dict[str, str]:
     try:
-        key = ssh_keys.load_or_create_server_key()
+        key = ssh_keys.load_server_key()
     except ssh_keys.ServerKeyError as error:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(error)
@@ -370,11 +368,9 @@ def collect_host_now(host_id: int) -> dict[str, int | str | None]:
                 status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)
             ) from error
 
-
 def _host_conflict_message(error: psycopg.errors.UniqueViolation) -> str:
     constraint = error.diag.constraint_name or ""
-    if "host_name" in constraint:
-        return "A host with this hostname is already registered."
-    if "host_ip" in constraint:
-        return "A host with this IP address is already registered."
+    if "host_name" in constraint: return "A host with this hostname is already registered."
+    if "host_ip" in constraint: return "A host with this IP address is already registered."
+    
     return "A host with this hostname or IP address is already registered."

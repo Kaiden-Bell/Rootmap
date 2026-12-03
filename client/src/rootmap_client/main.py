@@ -39,8 +39,8 @@ def load_token(path: str) -> str:
     except OSError as exc:
         raise ClientError(f"Cannot read token file {path}: {exc.strerror}")
 
-    if not token:
-        raise ClientError(f"Token file {path} is empty.")
+    if not token: raise ClientError(f"Token file {path} is empty.")
+
     return token
 
 def generate_report() -> dict[str, str]:
@@ -58,17 +58,15 @@ def send_report(base_url: str, token: str, system_info: dict[str, str]) -> int:
     except httpx.HTTPError as exc:
         raise ClientError(f"Could not reach {base_url}: {type(exc).__name__}.")
 
-    if response.status_code == 201:
-        return response.json()["scan_id"]
+    if response.status_code == 201: return response.json()["scan_id"]
     if response.status_code == 401:
         raise ClientError(
             "Server rejected the token (401). It may be revoked or expired; "
             "ask an admin to rotate it."
         )
-    if response.status_code == 403:
-        raise ClientError("Token is valid but not permitted to send reports (403).")
-    if response.status_code == 422:
-        raise ClientError(f"Server rejected the report (422): {response.text[:500]}")
+    if response.status_code == 403: raise ClientError("Token is valid but not permitted to send reports (403).")
+    if response.status_code == 422: raise ClientError(f"Server rejected the report (422): {response.text[:500]}")
+    
     raise ClientError(f"Unexpected response from server: {response.status_code}.")
 
 def main() -> int:
