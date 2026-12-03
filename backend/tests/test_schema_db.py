@@ -95,6 +95,13 @@ def test_subnet_mask_is_optional_but_must_be_a_valid_prefix_length(db):
             " VALUES ('10.0.0.10', 'bad', 'Ubuntu', '22.04', 200)"
         )
 
+def test_host_ssh_username_starts_empty(db):
+    """Filled in by `cli grant`; a new host has none, and there is no password column."""
+    host_id = add_host(db)
+    host = db.execute("SELECT * FROM hosts WHERE host_id = %s", (host_id,)).fetchone()
+    assert host["ssh_username"] is None
+    assert not [c for c in host if "password" in c]
+
 def test_ids_auto_increment(db):
     first = add_host(db, "a", "10.0.0.1")
     second = add_host(db, "b", "10.0.0.2")
