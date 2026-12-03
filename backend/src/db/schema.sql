@@ -9,14 +9,14 @@
 CREATE TABLE IF NOT EXISTS hosts (
     host_id             INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     host_ip             VARCHAR(45)  NOT NULL UNIQUE,       -- IPv4 or IPv6
-    host_name           VARCHAR(253) NOT NULL UNIQUE,
-    operating_system    VARCHAR(255),                -- e.g. 'Ubuntu'; NULL until the host's first report
-    os_release          VARCHAR(255),                -- e.g. '22.04.3 LTS (Jammy Jellyfish)'
+    host_name           VARCHAR(253),        -- e.g. 'myserver'
+    operating_system    VARCHAR(255),        -- e.g. 'Ubuntu'
+    os_release          VARCHAR(255),        -- e.g. '22.04.3 LTS (Jammy Jellyfish)'
     subnet_mask         INTEGER CHECK (subnet_mask BETWEEN 0 AND 128), -- CIDR prefix length, e.g. 24 (NOT dotted-decimal)
     collection_interval INTEGER      NOT NULL DEFAULT 300, -- Time (s) between collections
     is_active           BOOLEAN      NOT NULL DEFAULT TRUE,
-    ssh_port            INTEGER      NOT NULL DEFAULT 22,
-    ssh_username        VARCHAR(32)  -- set by `cli grant`; the server's key logs in as this user. No password is stored.
+    ssh_username        VARCHAR(255) NOT NULL DEFAULT 'root',
+    ssh_port            INTEGER      NOT NULL DEFAULT 22
 );
 
 -- Bring older databases up to date (no-ops on a fresh one)

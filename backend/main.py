@@ -89,7 +89,7 @@ app = FastAPI(title="RootMap Dashboard API", lifespan=lifespan)
 HOST_COLUMNS = (
     "host_id AS id, host_name AS hostname, host_ip AS ip, "
     "operating_system, os_release, subnet_mask, "
-    "collection_interval, is_active, ssh_port, ssh_username"
+    "collection_interval, is_active, ssh_username, ssh_port"
 )
 
 # Define the login request fields
@@ -119,16 +119,10 @@ class PasswordChangeRequest(BaseModel):
 # Mirrors the system_collector.py JSON; the aliases accept its keys as-is.
 class HostInput(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
-
-    hostname: Annotated[str, Field(min_length=1, alias="Hostname")]
+    ssh_username: Annotated[str, Field(min_length=1, alias="SSH User")]
     ip: Annotated[str, Field(min_length=1, alias="IP Address")]
-    operating_system: Annotated[str, Field(min_length=1, alias="Operating System")]
-    os_release: Annotated[str, Field(min_length=1, alias="OS Release")]
-    # CIDR prefix length (e.g. 24), sent by the collector as a string
-    subnet_mask: Annotated[int | None, Field(ge=0, le=128, alias="Subnet Mask")] = None
-
     # Reject fields containing only spaces.
-    @field_validator("hostname", "ip", "operating_system", "os_release")
+    @field_validator("ssh_username", "ip")
     @classmethod
     def values_must_not_be_only_whitespace(cls, value: str) -> str:
         value = value.strip()
@@ -401,25 +395,25 @@ async def list_hosts() -> list[dict[str, int | str | bool | None]]:
 @app.post("/reports", status_code=status.HTTP_201_CREATED, response_model=ReportCreated)
 def create_report(report: SystemReport, client: ClientIdentity = Depends(get_current_client),
 ) -> ReportCreated:
+    print("\n================ RECEIVED POST DATA ================")
+    print(report)
+    print("====================================================\n")
+    host = report.host
+    physical = [a for a in host.ip_addresses if not a.virtual]
+    prefix = physical[0].prefix if physical else None
+
     with connect_to_database() as connection:
-        host = connection.execute(
-            "SELECT host_ip FROM hosts WHERE host_id = %s", (client.host_id,)
-        ).fetchone()
         # COALESCE: a value the collector couldn't read doesn't erase the saved one.
         connection.execute(
             """
             UPDATE hosts
-            SET operating_system = COALESCE(%s, operating_system),
+            SET host_name = COALESCE(%s, host_name),
+                operating_system = COALESCE(%s, operating_system),
                 os_release = COALESCE(%s, os_release),
                 subnet_mask = COALESCE(%s, subnet_mask)
             WHERE host_id = %s
             """,
-            (
-                report.host.os,
-                report.host.os_version,
-                report.host.prefix_for(host["host_ip"]),
-                client.host_id,
-            ),
+            (host.hostname, host.os, host.os_version, prefix, client.host_id),
         )
         row = connection.execute(
             "INSERT INTO scans (status, host_id) VALUES ('completed', %s) RETURNING scan_id",
@@ -435,16 +429,13 @@ async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
             row = connection.execute(
                 f"""
                 INSERT INTO hosts
-                    (host_name, host_ip, operating_system, os_release, subnet_mask)
-                VALUES (%s, %s, %s, %s, %s)
+                    (ssh_username, host_ip)
+                VALUES (%s, %s)
                 RETURNING {HOST_COLUMNS}
                 """,
                 (
-                    host.hostname,
+                    host.ssh_username,
                     host.ip,
-                    host.operating_system,
-                    host.os_release,
-                    host.subnet_mask,
                 ),
             ).fetchone()
     except psycopg.errors.UniqueViolation as error:
@@ -477,20 +468,14 @@ async def update_host(
             row = connection.execute(
                 f"""
                 UPDATE hosts
-                SET host_name = %s,
-                    host_ip = %s,
-                    operating_system = %s,
-                    os_release = %s,
-                    subnet_mask = %s
+                SET ssh_username = %s,
+                    host_ip = %s
                 WHERE host_id = %s
                 RETURNING {HOST_COLUMNS}
                 """,
                 (
-                    host.hostname,
+                    host.ssh_username,
                     host.ip,
-                    host.operating_system,
-                    host.os_release,
-                    host.subnet_mask,
                     host_id,
                 ),
             ).fetchone()

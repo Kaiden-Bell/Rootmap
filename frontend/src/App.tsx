@@ -18,9 +18,9 @@ type Host = {
   subnet_mask: number | null;
   collection_interval: number;
   is_active: boolean;
+  ssh_username: string | null;
   ssh_port: number;
   connection_status?: "online" | "offline" | "unknown";
-  ssh_username: string | null;
 };
 
 type SshKey = {
@@ -160,9 +160,10 @@ function downloadHostsCsv(hosts: Host[]) {
     { label: "OS release", value: (host) => host.os_release },
     { label: "Subnet mask", value: (host) => host.subnet_mask },
     { label: "Collection interval (s)", value: (host) => host.collection_interval },
+    { label: "Status", value: (host) => host.is_active ? "Active" : "Inactive" },
+    { label: "SSH username", value: (host) => host.ssh_username },
     { label: "Connectivity", value: (host) => host.connection_status ?? "Unknown" },
     { label: "SSH port", value: (host) => host.ssh_port },
-    { label: "SSH user", value: (host) => host.ssh_username },
   ];
   const rows = [
     columns.map((column) => csvCell(column.label)).join(","),
@@ -375,13 +376,9 @@ function App() {
 
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
-    const subnetMask = String(form.get("subnet_mask") ?? "").trim();
     const body = {
-      hostname: String(form.get("hostname") ?? "").trim(),
+      ssh_username: String(form.get("ssh_username") ?? "").trim(),
       ip: String(form.get("ip") ?? "").trim(),
-      operating_system: String(form.get("operating_system") ?? "").trim(),
-      os_release: String(form.get("os_release") ?? "").trim(),
-      subnet_mask: subnetMask ? Number(subnetMask) : null,
     };
 
     try {
@@ -1402,12 +1399,12 @@ function HostsPage({
             onSubmit={onSaveHost}
           >
             <label>
-              Hostname
+              SSH User
               <input
-                name="hostname"
-                autoComplete="off"
-                defaultValue={editingHost?.hostname ?? ""}
-                required
+                name="ssh_username"
+                type="text"
+                defaultValue={editingHost?.ssh_username ?? ""}
+                placeholder="Username for SSH access"
               />
             </label>
             <label>
@@ -1419,38 +1416,6 @@ function HostsPage({
                 required
               />
             </label>
-            <label>
-              Operating system
-              <input
-                name="operating_system"
-                placeholder="Ubuntu"
-                defaultValue={editingHost?.operating_system ?? ""}
-                required
-              />
-            </label>
-            <label>
-              OS release
-              <input
-                name="os_release"
-                placeholder="24.04"
-                defaultValue={editingHost?.os_release ?? ""}
-                required
-              />
-            </label>
-            <label>
-              Subnet mask
-              <input
-                name="subnet_mask"
-                type="number"
-                min="0"
-                max="128"
-                defaultValue={editingHost?.subnet_mask ?? ""}
-                placeholder="Optional CIDR prefix, e.g. 24"
-              />
-            </label>
-            <p className="field-note">
-              Subnet mask is the CIDR prefix length, not a dotted-decimal value.
-            </p>
             <div className="form-actions">
               <button className="secondary-button" type="button" onClick={onCancelAdd}>
                 Cancel
@@ -1464,6 +1429,14 @@ function HostsPage({
       </>
     );
   }
+
+  // Always show setup steps: the just-added host, otherwise the newest host
+  const noticeHost =
+    addedHost ??
+    hosts.reduce<Host | null>(
+      (latest, host) => (!latest || host.id > latest.id ? host : latest),
+      null,
+    );
 
   const normalizedQuery = query.trim().toLowerCase();
   const exactHostnameMatches = normalizedQuery
@@ -1509,7 +1482,7 @@ function HostsPage({
           <button className="text-button" onClick={onDismissNotice}>Dismiss</button>
         </div>
       )}
-      {addedHost && <AddedHostNotice host={addedHost} onDismiss={onDismissAdded} />}
+      {noticeHost && <AddedHostNotice host={noticeHost} />}
       <section className="panel host-list-panel">
         <div className="section-heading">
           <div>
@@ -1585,7 +1558,7 @@ function HostsPage({
 }
 
 // Next steps after adding a host: install the server key, then provision
-function AddedHostNotice({ host, onDismiss }: { host: Host; onDismiss: () => void }) {
+function AddedHostNotice({ host }: { host: Host }) {
   const [sshKey, setSshKey] = useState<SshKey | null>(null);
 
   useEffect(() => {
@@ -1619,7 +1592,6 @@ function AddedHostNotice({ host, onDismiss }: { host: Host; onDismiss: () => voi
       <p>
         Then click <strong>Provision token</strong>, and <strong>Collect now</strong>.
       </p>
-      <button className="text-button" onClick={onDismiss}>Dismiss</button>
     </div>
   );
 }
@@ -1733,8 +1705,8 @@ export function HostTable({
             {!compact && <th>OS release</th>}
             {!compact && <th>Subnet mask</th>}
             {!compact && <th>Collection interval</th>}
-            <th>Activity</th>
-            <th>Connectivity</th>
+            <th>Status</th>
+            {!compact && <th>SSH username</th>}
             {!compact && <th>SSH port</th>}
             {!compact &&
               onEdit &&
@@ -1763,26 +1735,7 @@ export function HostTable({
                   {host.is_active ? "Active" : "Inactive"}
                 </span>
               </td>
-              <td>
-                <span
-                  className={`status-badge is-${host.connection_status ?? "unknown"}`}
-                  role="status"
-                  aria-label={
-                    host.connection_status === "online"
-                      ? "Online"
-                      : host.connection_status === "offline"
-                        ? "Offline"
-                        : "Unknown"
-                  }
-                >
-                  <span className="status-dot" />
-                  {host.connection_status === "online"
-                    ? "Online"
-                    : host.connection_status === "offline"
-                      ? "Offline"
-                      : "Unknown"}
-                </span>
-              </td>
+              {!compact && <td>{host.ssh_username}</td>}
               {!compact && <td>{host.ssh_port}</td>}
               {!compact &&
                 onEdit &&
