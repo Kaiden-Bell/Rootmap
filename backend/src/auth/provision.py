@@ -18,6 +18,7 @@ Reqs: paramiko, plus SSH access to the host with a sudo-capable account.
 """
 
 import hashlib
+import os
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -29,10 +30,20 @@ from src.auth.auth import issue_token, revoke_other_tokens
 
 DEFAULT_TOKEN_PATH = "/etc/rootmap/token"
 CONNECT_TIMEOUT_SECONDS = 10
+COLLECT_TIMEOUT_SECONDS = 120
+COLLECT_COMMAND = "rootmap-collect"  # installed by client/install_client.sh
+DEFAULT_API_PORT = 2005
 _SAFE_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
 
 class ProvisionError(Exception):
     """Provisioning failed. Messages never contain the token or password."""
+
+class RemoteCommandError(ProvisionError):
+    """A remote command exited non-zero."""
+
+    def __init__(self, exit_status: int, message: str):
+        super().__init__(message)
+        self.exit_status = exit_status
 
 @dataclass(frozen=True)
 class SSHTarget:
@@ -97,16 +108,17 @@ def _connect(target: SSHTarget) -> paramiko.SSHClient:
         raise ProvisionError(f"Could not reach {target.host}:{target.port}: {exc}") from None
     return client
 
-def _run(client: paramiko.SSHClient, command: str, stdin_data: bytes | None = None) -> bytes:
+def _run(client: paramiko.SSHClient, command: str, stdin_data: bytes | None = None,
+         timeout: float | None = None) -> bytes:
     """Run a remote command, and return its stdout."""
-    stdin, stdout, stderr = client.exec_command(command)
+    stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
     if stdin_data is not None:
         stdin.write(stdin_data)
         stdin.channel.shutdown_write()
     status = stdout.channel.recv_exit_status()
     if status != 0:
         err = stderr.read().decode(errors="replace").strip()
-        raise ProvisionError(f"Remote command failed (exit {status}): {err}")
+        raise RemoteCommandError(status, f"Remote command failed (exit {status}): {err}")
     return stdout.read()
 
 def _load_server_key(server_key: paramiko.PKey | None) -> paramiko.PKey:
@@ -243,3 +255,72 @@ def rotate_host_token(connection, host_id: int, *, spec: InstallSpec = InstallSp
         connection.rollback()
         raise
     connection.commit()
+
+def provision_or_rotate(connection, host_id: int, *, spec: InstallSpec = InstallSpec(),
+                        server_key: paramiko.PKey | None = None,
+) -> None:
+    """The dashboard's "Provision token" button.
+
+    A host that was never set up gets a grant as root, logging in with the
+    server key (the admin installed its public half on the host by hand). A
+    host that was already set up gets a rotate.
+    """
+    host = _host_for_provisioning(connection, host_id)
+    if host["ssh_username"]:
+        rotate_host_token(connection, host_id, spec=spec, server_key=server_key)
+        return
+    server_key = _load_server_key(server_key)
+    try:
+        provision_host(connection, host_id, ssh_user="root", spec=spec, server_key=server_key,
+                       key_filename=str(ssh_keys.server_key_path()))
+    except ProvisionError as exc:
+        if "was rejected" in str(exc):
+            raise ProvisionError(
+                f"{exc} Add the RootMap public key to root's ~/.ssh/authorized_keys on the host."
+            ) from None
+        raise
+
+def _head_url(client: paramiko.SSHClient) -> str:
+    """The API URL the host should report to: ROOTMAP_PUBLIC_URL if set, otherwise
+    this server's address on the SSH connection plus the API port."""
+    configured = os.environ.get("ROOTMAP_PUBLIC_URL")
+    if configured:
+        return configured.rstrip("/")
+    local_ip = client.get_transport().sock.getsockname()[0]
+    if ":" in local_ip:
+        local_ip = f"[{local_ip}]"
+    port = os.environ.get("ROOTMAP_API_PORT", str(DEFAULT_API_PORT))
+    return f"http://{local_ip}:{port}"
+
+def collect_host(connection, host_id: int, *, server_key: paramiko.PKey | None = None) -> dict:
+    """The dashboard's "Collect now" button: run the collector on the host over SSH.
+
+    The collector sends its report to the API with the host's own token, so the
+    report is stored exactly like a scheduled one.
+    """
+    host = _host_for_provisioning(connection, host_id)
+    if not host["ssh_username"]:
+        raise ProvisionError(f"Host {host_id} has no token yet. Provision a token first.")
+    target = SSHTarget(host["host_ip"], host["ssh_port"], host["ssh_username"],
+                       pkey=_load_server_key(server_key))
+    client = _connect(target)
+    try:
+        command = (
+            f"ROOTMAP_HEAD_URL={shlex.quote(_head_url(client))} "
+            f"ROOTMAP_ALLOW_INSECURE=1 {COLLECT_COMMAND}"
+        )
+        try:
+            output = _run(client, command, timeout=COLLECT_TIMEOUT_SECONDS)
+        except RemoteCommandError as exc:
+            if exc.exit_status == 127:
+                raise ProvisionError(
+                    f"{COLLECT_COMMAND} was not found on {host['host_ip']}. "
+                    "Run client/install_client.sh on the host."
+                ) from None
+            raise
+    finally:
+        client.close()
+
+    message = output.decode(errors="replace").strip()
+    match = re.search(r"scan (\d+)", message)
+    return {"scan_id": int(match.group(1)) if match else None, "message": message}

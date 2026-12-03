@@ -16,7 +16,9 @@ from src.auth.provision import (
     SSHTarget,
     _install_command,
     _token_dir_command,
+    collect_host,
     provision_host,
+    provision_or_rotate,
     rotate_host_token,
 )
 
@@ -35,7 +37,10 @@ class FakeSSHClient:
     fail_install = False
     fail_key_login = False
     fail_root_password = False
+    fail_key_file_login = False
     corrupt_hash = False
+    collect_status = 0
+    collect_out = b"Report accepted (scan 7).\n"
     policy = None
     loaded_system_keys = False
     connects: list[dict] = []    # kwargs of every connect()
@@ -57,9 +62,17 @@ class FakeSSHClient:
         if (kwargs.get("username") == "root" and "password" in kwargs
                 and FakeSSHClient.fail_root_password):
             raise paramiko.AuthenticationException("denied")
+        if "key_filename" in kwargs and FakeSSHClient.fail_key_file_login:
+            raise paramiko.AuthenticationException("denied")
 
-    def exec_command(self, command):
+    def get_transport(self):
+        return _Transport()
+
+    def exec_command(self, command, **kwargs):
         FakeSSHClient.commands.append(command)
+        if command.startswith("ROOTMAP_HEAD_URL="):
+            return self._session(FakeSSHClient.collect_status, out=FakeSSHClient.collect_out,
+                                 err=b"rootmap-collect: not found")
         if command.startswith("sudo"):
             return self._session(1 if FakeSSHClient.fail_sudo else 0, on_stdin=None,
                                  err=b"Sorry, try again.")
@@ -90,6 +103,13 @@ class FakeSSHClient:
 
     def close(self):
         pass
+
+
+class _Transport:
+    class sock:
+        @staticmethod
+        def getsockname():
+            return ("10.0.0.1", 50000)
 
 
 class _Channel:
@@ -124,7 +144,10 @@ def fake_ssh(monkeypatch):
     FakeSSHClient.fail_install = False
     FakeSSHClient.fail_key_login = False
     FakeSSHClient.fail_root_password = False
+    FakeSSHClient.fail_key_file_login = False
     FakeSSHClient.corrupt_hash = False
+    FakeSSHClient.collect_status = 0
+    FakeSSHClient.collect_out = b"Report accepted (scan 7).\n"
     FakeSSHClient.policy = None
     FakeSSHClient.loaded_system_keys = False
     FakeSSHClient.connects = []
@@ -416,3 +439,107 @@ def test_rotation_keeps_old_token_until_new_one_is_installed(db, fake_ssh, serve
     assert authenticate(db, old_token) is None
     assert authenticate(db, new_token) is not None
     assert new_token != old_token
+
+
+# --- dashboard: provision token (DB) -----------------------------------------
+
+
+@pytest.mark.db
+def test_dashboard_provision_grants_as_root_with_the_server_key(db, fake_ssh, server_key):
+    host_id = add_host(db)
+
+    provision_or_rotate(db, host_id, server_key=server_key)
+
+    first, check = fake_ssh.connects
+    assert first["username"] == "root" and "key_filename" in first
+    assert "password" not in first
+    assert check["pkey"] is server_key
+    assert not any(cmd.startswith("sudo") for cmd in fake_ssh.commands)
+    assert ssh_username(db, host_id) == "root"
+    assert authenticate(db, fake_ssh.tokens[-1].decode()) is not None
+
+
+@pytest.mark.db
+def test_dashboard_provision_rotates_a_host_that_is_already_set_up(db, fake_ssh, server_key):
+    host_id = add_host(db)
+    provision_or_rotate(db, host_id, server_key=server_key)
+    old_token = fake_ssh.tokens[-1].decode()
+
+    provision_or_rotate(db, host_id, server_key=server_key)
+
+    assert authenticate(db, old_token) is None
+    assert authenticate(db, fake_ssh.tokens[-1].decode()) is not None
+
+
+@pytest.mark.db
+def test_dashboard_provision_explains_a_missing_key(db, fake_ssh, server_key):
+    host_id = add_host(db)
+    fake_ssh.fail_key_file_login = True
+
+    with pytest.raises(ProvisionError, match="authorized_keys"):
+        provision_or_rotate(db, host_id, server_key=server_key)
+    assert token_count(db, host_id) == 0
+
+
+# --- dashboard: collect now (DB) ---------------------------------------------
+
+
+def set_ssh_user(conn, host_id, user="root"):
+    conn.execute("UPDATE hosts SET ssh_username = %s WHERE host_id = %s", (user, host_id))
+    conn.commit()
+
+
+@pytest.mark.db
+def test_collect_needs_a_provisioned_host(db, fake_ssh, server_key):
+    host_id = add_host(db)
+
+    with pytest.raises(ProvisionError, match="Provision a token first"):
+        collect_host(db, host_id, server_key=server_key)
+
+
+@pytest.mark.db
+def test_collect_runs_the_collector_with_the_head_url(db, fake_ssh, server_key, monkeypatch):
+    monkeypatch.delenv("ROOTMAP_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("ROOTMAP_API_PORT", raising=False)
+    host_id = add_host(db)
+    set_ssh_user(db, host_id)
+
+    result = collect_host(db, host_id, server_key=server_key)
+
+    (conn,) = fake_ssh.connects
+    assert conn["username"] == "root" and conn["pkey"] is server_key
+    assert fake_ssh.commands == [
+        "ROOTMAP_HEAD_URL=http://10.0.0.1:2005 ROOTMAP_ALLOW_INSECURE=1 rootmap-collect"
+    ]
+    assert result == {"scan_id": 7, "message": "Report accepted (scan 7)."}
+
+
+@pytest.mark.db
+def test_collect_uses_the_configured_public_url(db, fake_ssh, server_key, monkeypatch):
+    monkeypatch.setenv("ROOTMAP_PUBLIC_URL", "https://rootmap.lab/")
+    host_id = add_host(db)
+    set_ssh_user(db, host_id)
+
+    collect_host(db, host_id, server_key=server_key)
+
+    assert fake_ssh.commands[0].startswith("ROOTMAP_HEAD_URL=https://rootmap.lab ")
+
+
+@pytest.mark.db
+def test_collect_explains_a_missing_collector(db, fake_ssh, server_key):
+    host_id = add_host(db)
+    set_ssh_user(db, host_id)
+    fake_ssh.collect_status = 127
+
+    with pytest.raises(ProvisionError, match="install_client.sh"):
+        collect_host(db, host_id, server_key=server_key)
+
+
+@pytest.mark.db
+def test_collect_surfaces_the_collector_error(db, fake_ssh, server_key):
+    host_id = add_host(db)
+    set_ssh_user(db, host_id)
+    fake_ssh.collect_status = 1
+
+    with pytest.raises(ProvisionError, match="exit 1"):
+        collect_host(db, host_id, server_key=server_key)

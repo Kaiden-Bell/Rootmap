@@ -3,8 +3,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
+import main
 from main import app
 from src.auth import authenticate, issue_token
+from src.auth.provision import ProvisionError
 
 pytestmark = pytest.mark.db
 
@@ -227,3 +229,92 @@ def test_failed_ip_change_keeps_token(db):
 
     assert response.status_code == 409
     assert authenticate(db, token) is not None
+
+
+def test_hosts_include_their_ssh_user(db):
+    host_id = add_host(db)
+    db.execute("UPDATE hosts SET ssh_username = 'root' WHERE host_id = %s", (host_id,))
+    db.commit()
+
+    with TestClient(app) as client:
+        response = client.get("/api/hosts")
+
+    assert response.json()[0]["ssh_username"] == "root"
+
+
+def test_ssh_key_route_returns_the_public_key(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("ROOTMAP_SSH_KEY", str(tmp_path / "id_ed25519"))
+
+    with TestClient(app) as client:
+        response = client.get("/api/ssh-key")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["public_key"].startswith("ssh-ed25519 ")
+    assert body["public_key"].endswith(" rootmap-head")
+    assert body["fingerprint"].startswith("SHA256:")
+    assert body["path"] == str(tmp_path / "id_ed25519")
+
+
+def test_provision_token_route_returns_the_updated_host(db, monkeypatch):
+    host_id = add_host(db)
+    db.commit()
+
+    def fake_provision(connection, provisioned_id):
+        connection.execute(
+            "UPDATE hosts SET ssh_username = 'root' WHERE host_id = %s", (provisioned_id,)
+        )
+
+    monkeypatch.setattr(main, "provision_or_rotate", fake_provision)
+    with TestClient(app) as client:
+        response = client.post(f"/api/hosts/{host_id}/token")
+
+    assert response.status_code == 200
+    assert response.json()["id"] == host_id
+    assert response.json()["ssh_username"] == "root"
+
+
+def test_provision_token_route_reports_ssh_errors(db, monkeypatch):
+    host_id = add_host(db)
+    db.commit()
+
+    def failing_provision(connection, provisioned_id):
+        raise ProvisionError("SSH login as root@10.0.0.1 was rejected.")
+
+    monkeypatch.setattr(main, "provision_or_rotate", failing_provision)
+    with TestClient(app) as client:
+        response = client.post(f"/api/hosts/{host_id}/token")
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "SSH login as root@10.0.0.1 was rejected."
+
+
+def test_collect_route_returns_the_scan(db, monkeypatch):
+    host_id = add_host(db)
+    db.commit()
+
+    monkeypatch.setattr(
+        main,
+        "collect_host",
+        lambda connection, collected_id: {"scan_id": 4, "message": "Report accepted (scan 4)."},
+    )
+    with TestClient(app) as client:
+        response = client.post(f"/api/hosts/{host_id}/collect")
+
+    assert response.status_code == 200
+    assert response.json() == {"scan_id": 4, "message": "Report accepted (scan 4)."}
+
+
+def test_collect_route_reports_errors(db, monkeypatch):
+    host_id = add_host(db)
+    db.commit()
+
+    def failing_collect(connection, collected_id):
+        raise ProvisionError(f"Host {collected_id} has no token yet. Provision a token first.")
+
+    monkeypatch.setattr(main, "collect_host", failing_collect)
+    with TestClient(app) as client:
+        response = client.post(f"/api/hosts/{host_id}/collect")
+
+    assert response.status_code == 400
+    assert "Provision a token first" in response.json()["detail"]
