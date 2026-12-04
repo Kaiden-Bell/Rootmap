@@ -652,14 +652,14 @@ function App() {
 
       <div className="main-area">
         <header className="topbar">
-          <div className="breadcrumb">
+          {/* <div className="breadcrumb">
             {breadcrumbItems.map((item, index) => (
               <span key={item}>
                 {index > 0 && <span aria-hidden="true"> / </span>}
                 {item}
               </span>
             ))}
-          </div>
+          </div> */}
           <div className="account-menu">
             <span className="account-avatar" aria-hidden="true">
               {username.charAt(0).toUpperCase()}
@@ -1233,7 +1233,7 @@ function Dashboard({
         <div>
           <p className="eyebrow">Overview</p>
           <h1>Dashboard</h1>
-          <p className="muted">An overview of your registered infrastructure.</p>
+          {/* <p className="muted">An overview of your registered infrastructure.</p> */}
         </div>
       </div>
 
@@ -1469,7 +1469,7 @@ function HostsPage({
         <div>
           <p className="eyebrow">Infrastructure</p>
           <h1>Hosts</h1>
-          <p className="muted">Register and manage the hosts in your environment.</p>
+          {/* <p className="muted">Register and manage the hosts in your environment.</p> */}
         </div>
         <button className="primary-button" onClick={onStartAdd}>＋ Add host</button>
       </div>
@@ -1546,11 +1546,16 @@ function HostsPage({
             onProvisionToken={onProvisionToken}
             onCollect={onCollect}
           />
-        ) : hosts.length > 0 ? (
-          <p className="empty-state">No hosts match these filters.</p>
+        ) 
+        : hosts.length > 0 ? (
+          // <p className="empty-state">No hosts match these filters.</p>
+          <p className="empty-state"></p>
         ) : (
-          <p className="empty-state">No hosts are registered yet. Add a host to get started.</p>
-        )}
+          // <p className="empty-state">No hosts are registered yet. Add a host to get started.</p>
+          <p className="empty-state"></p>
+
+        )
+        }
       </section>
     </>
   );
