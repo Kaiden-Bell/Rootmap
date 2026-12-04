@@ -1,17 +1,22 @@
 import asyncio
 import hashlib
 import hmac
+import logging
 import secrets
 from contextlib import asynccontextmanager
 from typing import Annotated
 import psycopg
+from psycopg.types.json import Jsonb
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from src.auth import get_current_client, revoke_host_tokens, ssh_keys
 from src.auth.provision import ProvisionError, collect_host, provision_or_rotate
 from src.db import get_connection
 from src.db.init_db import init_db
+from src.ingest import ingest_report
 from src.models.models import ClientIdentity, ReportCreated, SystemReport
+
+log = logging.getLogger(__name__)
 
 # Set the number of password hashes
 PASSWORD_HASH_ROUNDS = 100_000
@@ -386,7 +391,7 @@ async def change_password(request: PasswordChangeRequest) -> dict[str, str]:
 async def list_hosts() -> list[dict[str, int | str | bool | None]]:
     with connect_to_database() as connection:
         rows = connection.execute(
-            f"SELECT {HOST_COLUMNS} FROM hosts ORDER BY host_id DESC"
+            f"SELECT {HOST_COLUMNS} FROM hosts WHERE NOT discovered ORDER BY host_id DESC"
         ).fetchall()
     return await hosts_with_connectivity([dict(row) for row in rows])
 
@@ -396,7 +401,7 @@ async def list_hosts() -> list[dict[str, int | str | bool | None]]:
 def create_report(report: SystemReport, client: ClientIdentity = Depends(get_current_client),
 ) -> ReportCreated:
     print("\n================ RECEIVED POST DATA ================")
-    print(report)
+    print(report.model_dump_json(indent=2))
     print("====================================================\n")
     host = report.host
     physical = [a for a in host.ip_addresses if not a.virtual]
@@ -410,16 +415,33 @@ def create_report(report: SystemReport, client: ClientIdentity = Depends(get_cur
             SET host_name = COALESCE(%s, host_name),
                 operating_system = COALESCE(%s, operating_system),
                 os_release = COALESCE(%s, os_release),
-                subnet_mask = COALESCE(%s, subnet_mask)
+                subnet_mask = COALESCE(%s, subnet_mask),
+                last_seen_at = now()
             WHERE host_id = %s
             """,
             (host.hostname, host.os, host.os_version, prefix, client.host_id),
         )
-        row = connection.execute(
-            "INSERT INTO scans (status, host_id) VALUES ('completed', %s) RETURNING scan_id",
-            (client.host_id,),
-        ).fetchone()
-    return ReportCreated(scan_id=row["scan_id"])
+        scan_id = connection.execute(
+            """
+            INSERT INTO scans (status, host_id, script_version, collected_at, errors)
+            VALUES ('processing', %s, %s, to_timestamp(%s), %s) RETURNING scan_id
+            """,
+            (client.host_id, host.script_version, host.collected_at, Jsonb(report.errors)),
+        ).fetchone()["scan_id"]
+
+        # Services, dependencies and evidence. A savepoint keeps a bug in here from losing the
+        # host update and the scan row above: the scan is marked, and the client still gets 201.
+        try:
+            with connection.transaction():
+                ingest_report(connection, client.host_id, scan_id, report)
+            scan_status = "completed"
+        except Exception:
+            log.exception("could not ingest report for scan %s", scan_id)
+            scan_status = "ingest_failed"
+        connection.execute(
+            "UPDATE scans SET status = %s WHERE scan_id = %s", (scan_status, scan_id)
+        )
+    return ReportCreated(scan_id=scan_id)
 
 # Save host and return host
 @app.post("/api/hosts", status_code=status.HTTP_201_CREATED)
@@ -431,6 +453,9 @@ async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
                 INSERT INTO hosts
                     (ssh_username, host_ip)
                 VALUES (%s, %s)
+                ON CONFLICT (host_ip) DO UPDATE
+                SET ssh_username = EXCLUDED.ssh_username, discovered = FALSE, is_active = TRUE
+                WHERE hosts.discovered
                 RETURNING {HOST_COLUMNS}
                 """,
                 (
@@ -444,6 +469,11 @@ async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
             detail=_host_conflict_message(error),
         ) from error
 
+    if row is None:          # the IP belongs to a host that is already enrolled
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A host with this IP address is already registered.",
+        )
     return (await hosts_with_connectivity([dict(row)]))[0]
 
 

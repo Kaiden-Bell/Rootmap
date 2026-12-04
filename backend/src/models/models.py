@@ -5,7 +5,7 @@ backend uses.
 """
 
 import hashlib
-from typing import Annotated
+from typing import Annotated, Literal
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -135,6 +135,82 @@ class Artifact(BaseModel):
     sha256: str | None = None
 
 
+class Credential(BaseModel):
+    """A systemd ``LoadCredential=ID:PATH`` entry. The file's contents are never sent."""
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    path: str | None = None
+
+
+class Bind(BaseModel):
+    """An address a service was told to listen on (parsed from ``--bind``)."""
+    model_config = ConfigDict(extra="ignore")
+    address: str
+    port: int | None = None
+
+
+class EndpointEvidence(BaseModel):
+    """One piece of evidence that a service refers to another endpoint.
+
+    ``kind`` says where it was found: ``config``, ``exec``, ``environment``, or ``code``.
+    A ``code`` row carries only ``client_library`` (an import such as ``psycopg2``) and no
+    endpoint. ``service_hint`` is a guess from the port number, not proof. Passwords are
+    never present; ``user`` is only set for database URLs.
+    """
+    model_config = ConfigDict(extra="ignore")
+    kind: str
+    source: str
+    line: int | None = None
+    key: str | None = None
+    protocol: str | None = None
+    host: str | None = None
+    port: int | None = None
+    database: str | None = None
+    user: str | None = None
+    local: bool = False
+    service_hint: str | None = None
+    client_library: str | None = None
+
+
+class CustomService(BaseModel):
+    """A hand-written systemd unit from /etc/systemd/system, parsed by the collector."""
+    model_config = ConfigDict(extra="ignore")
+    name: str
+    path: str
+    description: str | None = None
+    user: str | None = None
+    dynamic_user: bool = False
+    working_directory: str | None = None
+    exec_start_pre: list[str] = []
+    exec_start: list[str] = []
+    environment: dict[str, str] = {}
+    environment_files: list[str] = []
+    credentials: list[Credential] = []
+    binds: list[Bind] = []
+    files_explored: list[str] = []
+    endpoint_evidence: list[EndpointEvidence] = []
+
+
+class ServiceConnection(BaseModel):
+    """Established TCP connections owned by a systemd service, aggregated by peer.
+
+    ``out``: the service connected to ``remote_ip:remote_port``.
+    ``in``: a peer connected to ``local_port`` on this host; ``remote_port`` is ephemeral and
+    omitted. Unlike ``OutboundConnection`` this can be inbound, so ``remote_port`` is optional.
+    """
+    model_config = ConfigDict(extra="ignore")
+    unit: str
+    process: str | None = None
+    direction: Literal["in", "out"]
+    local_ip: str
+    local_port: int | None = None
+    remote_ip: str
+    remote_port: int | None = None
+    remote_is_loopback: bool = False
+    service_hint: str | None = None
+    count: int = 1
+
+
 class SystemReport(BaseModel):
     """Body of ``POST /reports``: the JSON produced by ``collector.collect()``.
 
@@ -149,6 +225,8 @@ class SystemReport(BaseModel):
     exports: list[NfsExport] = []
     cron: list[CronJob] = []
     configs: list[ConfigFile] = []
+    custom_services: list[CustomService] = []
+    service_connections: list[ServiceConnection] = []
     versions: dict[str, VersionInfo] = {}
     artifacts: list[Artifact] = []
     errors: list[str] = []

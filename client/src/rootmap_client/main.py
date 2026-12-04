@@ -74,6 +74,14 @@ def load_token(path: str) -> str:
 def generate_report() -> dict:
     return collector.collect()
 
+def save_report_locally(report: dict) -> None:
+    """Save the report to a local file for debugging."""
+    try:
+        with open("rootmap_report.json", "w") as f:
+            json.dump(report, f, indent=2)
+    except OSError as exc:
+        print(f"warning: could not save report locally: {exc}", file=sys.stderr)
+
 def send_report(base_url: str, token: str, system_info: dict) -> int:
     """POST the report and return the scan id the server assigned."""
     try:
@@ -122,6 +130,7 @@ def main() -> int:
         head_url = resolve_head_url(args)
         token = load_token(TOKEN_FILE)
         report = generate_report()
+        save_report_locally(report)
         scan_id = send_report(head_url, token, report)
     except ClientError as exc:
         print(f"error: {exc}", file=sys.stderr)
