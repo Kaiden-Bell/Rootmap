@@ -264,21 +264,9 @@ h2 {
   align-content: space-between;
   gap: 7px;
   padding: 17px;
-  border-top: 3px solid #4693df;
   box-shadow: 0 5px 16px rgb(34 56 77 / 5%);
 }
 
-.summary-card:nth-child(2) {
-  border-top-color: #6870c6;
-}
-
-.summary-card:nth-child(3) {
-  border-top-color: #45a18b;
-}
-
-.summary-card:nth-child(4) {
-  border-top-color: #d3a453;
-}
 
 .summary-card.is-placeholder strong {
   color: #8293a3;
@@ -492,7 +480,8 @@ label {
 .form-message.success {
   border-color: #c6e6d1;
   background: #f0faf3;
-  color: #287348;
+  /* color: #287348; */
+  color: #f0faf3;
 }
 
 .user-management-panel {

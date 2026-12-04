@@ -730,7 +730,8 @@ function App() {
               layout="collections"
               title="Collections"
               description="Review collection runs and the infrastructure data gathered from your hosts."
-              detail="Collection history will appear here when collection scheduling is available."
+              // detail="Collection history will appear here when collection scheduling is available."
+              detail="..."
             />
           )}
           {activePage === "dependency-graph" && (
@@ -738,7 +739,8 @@ function App() {
               layout="dependency-graph"
               title="Dependency Graph"
               description="Explore discovered services and the verified relationships between them."
-              detail="A dependency graph will appear here when service discovery is available."
+              // detail="A dependency graph will appear here when service discovery is available."
+              detail="..."
             />
           )}
           {activePage === "settings" && (
@@ -1249,21 +1251,18 @@ function Dashboard({
         <article className="panel summary-card is-placeholder">
           <span className="summary-label">Discovered services</span>
           <strong>—</strong>
-          <span className="muted">Available after host collection</span>
         </article>
         <article className="panel summary-card is-placeholder">
           <span className="summary-label">Dependencies</span>
           <strong>—</strong>
-          <span className="muted">Available after service discovery</span>
         </article>
         <article className="panel summary-card is-placeholder">
           <span className="summary-label">Last collection</span>
           <strong>—</strong>
-          <span className="muted">No collection history yet</span>
         </article>
       </section>
 
-      <div className="dashboard-panels">
+      {/* <div className="dashboard-panels">
         <section className="panel dashboard-collections">
           <div className="section-heading">
             <div>
@@ -1307,7 +1306,7 @@ function Dashboard({
             )}
           </div>
         </section>
-      </div>
+      </div> */}
 
       <section className="panel dashboard-hosts">
         <div className="section-heading">
@@ -1493,14 +1492,14 @@ function HostsPage({
             </p>
           </div>
           <div className="host-toolbar-actions">
-            <button
+            {/* <button
               className="secondary-button"
               type="button"
               disabled={filteredHosts.length === 0}
               onClick={() => downloadHostsCsv(filteredHosts)}
             >
               Export CSV
-            </button>
+            </button> */}
             <button
               className="secondary-button"
               type="button"
@@ -1613,7 +1612,7 @@ function OutlinePage({
         <div>
           <p className="eyebrow">Infrastructure</p>
           <h1>{title}</h1>
-          <p className="muted">{description}</p>
+          {/* <p className="muted">{description}</p> */}
         </div>
       </div>
       {layout === "collections" && (
@@ -1621,7 +1620,7 @@ function OutlinePage({
           <div className="section-heading">
             <div>
               <h2>Collection history</h2>
-              <p className="muted">Collection runs from registered hosts.</p>
+              {/* <p className="muted">Collection runs from registered hosts.</p> */}
             </div>
             <button className="primary-button" type="button" disabled>
               New collection
@@ -1646,11 +1645,11 @@ function OutlinePage({
       {layout === "dependency-graph" && (
         <section className="panel graph-outline">
           <div className="graph-placeholder">
-            <span className="outline-icon" aria-hidden="true">◇</span>
-            <h2>Saved dependency graph</h2>
+            {/* <span className="outline-icon" aria-hidden="true">◇</span> */}
+            <h2>DEPENDENCY GRAPH</h2>
             <p className="muted">{detail}</p>
           </div>
-          <aside className="graph-outline-sidebar">
+          {/* <aside className="graph-outline-sidebar">
             <h2>Node types</h2>
             <ul className="node-type-list">
               <li><span className="node-dot host-node" />Host</li>
@@ -1661,7 +1660,7 @@ function OutlinePage({
             <div className="outline-divider" />
             <h2>Selected component</h2>
             <p className="muted">Select a component to review its details and evidence.</p>
-          </aside>
+          </aside> */}
         </section>
       )}
     </>
@@ -1679,6 +1678,7 @@ export function HostTable({
   onSetStatus,
   onProvisionToken,
   onCollect,
+  onRefresh,
 }: {
   hosts: Host[];
   compact?: boolean;
@@ -1689,6 +1689,7 @@ export function HostTable({
   onSetStatus?: (host: Host, isActive: boolean) => void;
   onProvisionToken?: (host: Host) => void;
   onCollect?: (host: Host) => void;
+  onRefresh?: () => void;
 }) {
   const busyLabel = (host: Host, action: HostAction) =>
     pendingHostId === host.id && pendingAction === action;
@@ -1702,12 +1703,12 @@ export function HostTable({
             <th>Hostname</th>
             <th>IP address</th>
             <th>Operating system</th>
-            {!compact && <th>OS release</th>}
-            {!compact && <th>Subnet mask</th>}
-            {!compact && <th>Collection interval</th>}
-            <th>Status</th>
-            {!compact && <th>SSH username</th>}
-            {!compact && <th>SSH port</th>}
+            {/* {!compact && <th>OS release</th>} */}
+            {/* {!compact && <th>Subnet mask</th>} */}
+            {/* {!compact && <th>Collection interval</th>} */}
+            {/* <th>Status</th> */}
+            {/* {!compact && <th>SSH username</th>} */}
+            {/* {!compact && <th>SSH port</th>} */}
             {!compact &&
               onEdit &&
               (onRemove || onSetStatus || onProvisionToken || onCollect) && (
@@ -1720,12 +1721,12 @@ export function HostTable({
             <tr key={host.id}>
               <td>{host.id}</td>
               <td>{host.hostname}</td>
-              <td>{host.ip}</td>
-              <td>{host.operating_system}</td>
-              {!compact && <td>{host.os_release}</td>}
-              {!compact && <td>{host.subnet_mask ?? "—"}</td>}
-              {!compact && <td>{host.collection_interval} sec</td>}
-              <td>
+              <td>{host.ip}/{host.subnet_mask ?? "—"}</td>
+              <td>{host.operating_system} {host.os_release}</td>
+              {/* {!compact && <td>{host.os_release}</td>} */}
+              {/* {!compact && <td>{host.subnet_mask ?? "—"}</td>} */}
+              {/* {!compact && <td>{host.collection_interval} sec</td>} */}
+              {/* <td>
                 <span
                   className={`status-badge${host.is_active ? " is-active" : " is-inactive"}`}
                   role="status"
@@ -1734,9 +1735,9 @@ export function HostTable({
                   <span className="status-dot" />
                   {host.is_active ? "Active" : "Inactive"}
                 </span>
-              </td>
-              {!compact && <td>{host.ssh_username}</td>}
-              {!compact && <td>{host.ssh_port}</td>}
+              </td> */}
+              {/* {!compact && <td>{host.ssh_username}</td>} */}
+              {/* {!compact && <td>{host.ssh_port}</td>} */}
               {!compact &&
                 onEdit &&
                 (onRemove || onSetStatus || onProvisionToken || onCollect) && (
@@ -1755,14 +1756,14 @@ export function HostTable({
                         className="row-action"
                         type="button"
                         disabled={pendingHostId === host.id || !host.is_active}
-                        aria-label={`${host.ssh_username ? "Rotate" : "Provision"} token for ${host.hostname}`}
+                        aria-label={`${host.ssh_username === null ? "Provision" : "Rotate"} token for ${host.hostname}`}
                         onClick={() => onProvisionToken(host)}
                       >
                         {busyLabel(host, "token")
                           ? "Provisioning…"
-                          : host.ssh_username
-                            ? "Rotate token"
-                            : "Provision token"}
+                          : host.ssh_username === null
+                            ? "Provision token"
+                            : "Rotate token"}
                       </button>
                     )}
                     {onCollect && (
@@ -1774,7 +1775,7 @@ export function HostTable({
                         }
                         aria-label={`Collect now from ${host.hostname}`}
                         title={host.ssh_username ? undefined : "Provision a token first"}
-                        onClick={() => onCollect(host)}
+                        onClick={async () => {await onCollect(host); onRefresh;}}
                       >
                         {busyLabel(host, "collect") ? "Collecting…" : "Collect now"}
                       </button>
