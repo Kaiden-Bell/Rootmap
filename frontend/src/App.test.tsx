@@ -2,7 +2,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import App, { HostTable } from "./App";
+import App, { HostTable, ServiceTable } from "./App";
 
 const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 
@@ -19,6 +19,7 @@ afterEach(() => {
 });
 
 type Host = ComponentProps<typeof HostTable>["hosts"][number];
+type Service = ComponentProps<typeof ServiceTable>["services"][number];
 type HostActionOption = "edit" | "install" | "provision-token" | "collect" | "status" | "remove";
 
 async function chooseHostAction(
@@ -50,6 +51,79 @@ const sshKey = {
   public_key: "ssh-ed25519 AAAAtest rootmap-head",
   path: "/root/.config/rootmap/id_ed25519",
 };
+
+const dependency = {
+  target_host_id: 2,
+  target_is_discovered: false,
+  target_as_written: "10.0.0.6",
+  kind: "database",
+  protocol: "postgresql",
+  observed: true,
+  configured: true,
+  last_seen_at: "2026-12-05T10:00:00Z",
+};
+
+const webAppService: Service = {
+  service_id: 10,
+  service_name: "web_app",
+  service_type: "systemd",
+  service_port: 8000,
+  bind_address: "0.0.0.0",
+  process_name: "gunicorn",
+  host_id: 1,
+  host: "web-01",
+  last_seen_at: "2026-12-05T10:00:00Z",
+  dependencies: [
+    {
+      ...dependency,
+      dependency_id: 1,
+      target_service_id: 20,
+      target_service: "postgresql",
+      target_host: "db-02",
+      target_port: 5432,
+    },
+    {
+      ...dependency,
+      dependency_id: 2,
+      target_service_id: null,
+      target_service: null,
+      target_host_id: null,
+      target_host: null,
+      target_as_written: "queue.internal",
+      target_port: 5672,
+      kind: "upstream",
+      protocol: "amqp",
+      observed: false,
+    },
+    {
+      ...dependency,
+      dependency_id: 3,
+      target_service_id: 30,
+      target_service: "redis",
+      target_host_id: 3,
+      target_host: "10.0.0.99",
+      target_is_discovered: true,
+      target_port: 6379,
+      kind: "network",
+      configured: false,
+    },
+  ],
+};
+
+const postgresService: Service = {
+  ...webAppService,
+  service_id: 20,
+  service_name: "postgresql",
+  service_type: "listener",
+  service_port: 5432,
+  process_name: "postgres",
+  host_id: 2,
+  host: "db-02",
+  dependencies: [],
+};
+
+// The Hosts page loads services right after the host list
+const servicesResponse = { ok: true, json: async () => [] };
 
 const unknownHostKey = {
   status: "unknown",
@@ -146,6 +220,64 @@ describe("HostTable", () => {
   });
 });
 
+describe("ServiceTable", () => {
+  it("lists every service with its dependency count", () => {
+    render(<ServiceTable services={[webAppService, postgresService]} />);
+
+    expect(
+      screen.getAllByRole("columnheader").map((header) => header.textContent),
+    ).toEqual([
+      "Host", "Service", "Type", "Port", "Bind address", "Process", "Dependencies", "Last seen",
+    ]);
+    const webRow = screen.getByRole("button", { name: "web_app" }).closest("tr")!;
+    expect(webRow.textContent).toContain("web-01");
+    expect(webRow.textContent).toContain("gunicorn");
+    expect(webRow.children[6].textContent).toBe("3");
+    const dbRow = screen.getByRole("button", { name: "postgresql" }).closest("tr")!;
+    expect(dbRow.children[6].textContent).toBe("0");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("shows where each dependency runs when hovering a service name", async () => {
+    const user = userEvent.setup();
+    render(<ServiceTable services={[webAppService, postgresService]} />);
+
+    const webApp = screen.getByRole("button", { name: "web_app" });
+    await user.hover(webApp);
+
+    const tooltip = screen.getByRole("tooltip");
+    expect(webApp.getAttribute("aria-describedby")).toBe(tooltip.id);
+    expect(tooltip.textContent).toContain("web_app depends on");
+    const items = Array.from(tooltip.querySelectorAll("li")).map((item) => [
+      item.querySelector(".dependency-target")?.textContent,
+      item.querySelector(".dependency-meta")?.textContent,
+    ]);
+    expect(items).toEqual([
+      ["postgresql — db-02:5432", "database · configured and observed"],
+      ["amqp — queue.internal:5672", "upstream · configured · unresolved"],
+      ["redis — 10.0.0.99:6379", "network · observed · host not enrolled"],
+    ]);
+
+    await user.unhover(webApp);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    await user.hover(screen.getByRole("button", { name: "postgresql" }));
+    expect(screen.getByRole("tooltip").textContent).toContain("No dependencies recorded.");
+  });
+
+  it("opens the dependencies on keyboard focus and closes them with Escape", async () => {
+    const user = userEvent.setup();
+    render(<ServiceTable services={[webAppService]} />);
+
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "web_app" }));
+    expect(screen.getByRole("tooltip").textContent).toContain("postgresql — db-02:5432");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});
+
 describe("host management", () => {
   async function signIn(user: ReturnType<typeof userEvent.setup>) {
     expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
@@ -178,6 +310,7 @@ describe("host management", () => {
         }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockResolvedValueOnce({ ok: true, json: async () => ({ message: "Signed out." }) })
       .mockResolvedValueOnce({
         ok: true,
@@ -194,7 +327,7 @@ describe("host management", () => {
     await screen.findByRole("heading", { name: "Hosts" });
     await user.click(screen.getByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
-    expect(fetchMock).toHaveBeenNthCalledWith(3, "/api/logout", {
+    expect(fetchMock).toHaveBeenNthCalledWith(4, "/api/logout", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer admin-session" },
     });
@@ -243,6 +376,7 @@ describe("host management", () => {
         }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockReturnValueOnce(pendingDelete)
       .mockReturnValueOnce(pendingRefresh);
     vi.stubGlobal("fetch", fetchMock);
@@ -250,11 +384,11 @@ describe("host management", () => {
     render(<App />);
 
     await openHosts(user);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     await chooseHostAction(user, "web-01", "remove");
-    expect(fetchMock.mock.calls[2][0]).toBe("/api/hosts/1");
+    expect(fetchMock.mock.calls[3][0]).toBe("/api/hosts/1");
     await user.click(screen.getByRole("button", { name: "Refresh hosts" }));
-    expect(fetchMock.mock.calls[3][0]).toBe("/api/hosts");
+    expect(fetchMock.mock.calls[4][0]).toBe("/api/hosts");
     await act(async () => {
       resolveDelete({ ok: true, json: async () => ({ message: "Host removed." }) });
       await pendingDelete;
@@ -279,6 +413,7 @@ describe("host management", () => {
         }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockResolvedValueOnce({
         ok: true,
         json: async () => [{ ...webHost, connection_status: "offline" }],
@@ -289,13 +424,13 @@ describe("host management", () => {
     await openHosts(user);
     expect(await screen.findByRole("status", { name: "Yes" })).toBeTruthy();
     expect(intervalSpy.mock.calls.some(([, delay]) => delay === 30_000)).toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
     await user.click(screen.getByRole("button", { name: "Refresh hosts" }));
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(await screen.findByRole("status", { name: "No" })).toBeTruthy();
-    expect(fetchMock.mock.calls[2][0]).toBe("/api/hosts");
+    expect(fetchMock.mock.calls[3][0]).toBe("/api/hosts");
   });
 
   it("shows dashboard placeholders without redundant page metadata", async () => {
@@ -623,6 +758,60 @@ describe("host management", () => {
     ).toBeTruthy();
   });
 
+  it("loads running services with the session token on the Hosts page", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin", must_change_password: false, access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => [webAppService, postgresService] })
+      .mockResolvedValueOnce({ ok: true, json: async () => [postgresService] });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await openHosts(user);
+
+    expect(await screen.findByRole("heading", { name: "Running services" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "web_app" })).toBeTruthy();
+    expect(fetchMock).toHaveBeenNthCalledWith(3, "/api/services", {
+      method: "GET",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer admin-session" },
+    });
+
+    await user.click(screen.getByRole("button", { name: "Refresh services" }));
+    await screen.findByRole("button", { name: "postgresql" });
+    expect(screen.queryByRole("button", { name: "web_app" })).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("shows why running services could not be loaded", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ username: "admin", must_change_password: false }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ detail: "Your session is invalid or expired. Sign in again." }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await openHosts(user);
+
+    expect(
+      await screen.findByText("Your session is invalid or expired. Sign in again."),
+    ).toBeTruthy();
+    expect(screen.getByText("web-01")).toBeTruthy();
+  });
+
   it("registers a host with the current API fields", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -636,6 +825,7 @@ describe("host management", () => {
         json: async () => ({ username: "admin", must_change_password: false }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockResolvedValueOnce({ ok: true, json: async () => webHost })
       .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
       .mockResolvedValueOnce({ ok: true, json: async () => unknownHostKey });
@@ -690,6 +880,7 @@ describe("host management", () => {
         }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
       .mockResolvedValueOnce({ ok: true, json: async () => unknownHostKey })
       .mockResolvedValueOnce({
@@ -727,6 +918,7 @@ describe("host management", () => {
         }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({ message: "Host removed." }),
@@ -748,7 +940,7 @@ describe("host management", () => {
         "This action cannot be undone.",
     );
     expect(screen.getByText("web-01")).toBeTruthy();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
     await chooseHostAction(user, "web-01", "remove");
 
@@ -849,6 +1041,7 @@ describe("host management", () => {
         json: async () => ({ username: "admin", must_change_password: false }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockResolvedValueOnce({ ok: true, json: async () => updatedHost });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
@@ -914,6 +1107,7 @@ describe("host management", () => {
         json: async () => ({ username: "admin", must_change_password: false }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockResolvedValueOnce({
         ok: false,
         status: 409,
@@ -943,6 +1137,7 @@ describe("host management", () => {
         json: async () => ({ username: "admin", must_change_password: false }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockResolvedValueOnce({
         ok: false,
         status: 502,
@@ -971,6 +1166,7 @@ describe("host management", () => {
         json: async () => ({ username: "admin", must_change_password: false }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockResolvedValueOnce({ ok: true, json: async () => provisionedHost });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
@@ -1026,6 +1222,7 @@ describe("host management", () => {
         json: async () => ({ username: "admin", must_change_password: false }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [provisionedHost] })
+      .mockResolvedValueOnce(servicesResponse)
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({ scan_id: 12, message: "Report accepted (scan 12)." }),

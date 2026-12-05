@@ -34,6 +34,37 @@ type HostKeyInfo = {
   key_type: string;
 };
 
+// A dependency of a service. The target may be on another host; an unresolved target has no
+// target_service_id and keeps the name it was written as (target_as_written).
+type ServiceDependency = {
+  dependency_id: number;
+  target_service_id: number | null;
+  target_service: string | null;
+  target_host_id: number | null;
+  target_host: string | null;
+  target_is_discovered: boolean;
+  target_as_written: string | null;
+  target_port: number | null;
+  kind: string | null;
+  protocol: string | null;
+  observed: boolean;
+  configured: boolean;
+  last_seen_at: string;
+};
+
+type Service = {
+  service_id: number;
+  service_name: string;
+  service_type: string;
+  service_port: number | null;
+  bind_address: string | null;
+  process_name: string | null;
+  host_id: number;
+  host: string;
+  last_seen_at: string;
+  dependencies: ServiceDependency[];
+};
+
 type CollectResult = {
   scan_id: number | null;
   message: string;
@@ -662,6 +693,7 @@ function App() {
           )}
           {activePage === "hosts" && (
             <HostsPage
+              accessToken={accessToken}
               hosts={hosts}
               hostError={hostError}
               hostNotice={hostNotice}
@@ -1282,6 +1314,7 @@ function Dashboard({
 }
 
 function HostsPage({
+  accessToken,
   hosts,
   hostError,
   hostNotice,
@@ -1302,6 +1335,7 @@ function HostsPage({
   onInstallHost,
   onStartAdd,
 }: {
+  accessToken: string;
   hosts: Host[];
   hostError: string | null;
   hostNotice: string | null;
@@ -1324,7 +1358,39 @@ function HostsPage({
 }) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [services, setServices] = useState<Service[]>([]);
+  const [isLoadingServices, setIsLoadingServices] = useState(true);
+  const [servicesError, setServicesError] = useState<string | null>(null);
+  const [servicesReload, setServicesReload] = useState(0);
   const isEditing = editingHost !== null;
+
+  // Loaded once per visit to the Hosts page (kept while the add/edit form is open)
+  useEffect(() => {
+    let isCurrent = true;
+    apiRequest<Service[]>("/services", { accessToken })
+      .then((list) => {
+        if (isCurrent) setServices(list);
+      })
+      .catch((error: unknown) => {
+        if (isCurrent) {
+          setServicesError(
+            requestErrorMessage(error, "Unable to load services. Check the API connection."),
+          );
+        }
+      })
+      .finally(() => {
+        if (isCurrent) setIsLoadingServices(false);
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [accessToken, servicesReload]);
+
+  function refreshServices() {
+    setIsLoadingServices(true);
+    setServicesError(null);
+    setServicesReload((count) => count + 1);
+  }
 
   if (isAddingHost || isEditing) {
     return (
@@ -1491,7 +1557,187 @@ function HostsPage({
         )
         }
       </section>
+
+      <section className="panel services-panel">
+        <div className="section-heading">
+          <div>
+            <h2>Running services</h2>
+          </div>
+          <div className="host-toolbar-actions">
+            <button
+              className="secondary-button icon-button"
+              type="button"
+              aria-label={isLoadingServices ? "Refreshing services" : "Refresh services"}
+              title="Refresh services"
+              disabled={isLoadingServices}
+              onClick={refreshServices}
+            >
+              <RefreshIcon />
+            </button>
+          </div>
+        </div>
+        {servicesError ? (
+          <p className="form-message error" role="alert">{servicesError}</p>
+        ) : isLoadingServices ? (
+          <p className="empty-state">Loading services…</p>
+        ) : services.length > 0 ? (
+          <ServiceTable services={services} />
+        ) : (
+          <p className="empty-state">No services collected yet. Run a collection on a host.</p>
+        )}
+      </section>
     </>
+  );
+}
+
+// "postgresql — db-02:5432": the target service and where it runs
+function dependencyTarget(dependency: ServiceDependency): string {
+  const name = dependency.target_service ?? dependency.protocol ?? "Unknown service";
+  const host = dependency.target_host ?? dependency.target_as_written ?? "unknown host";
+  const where = dependency.target_port === null ? host : `${host}:${dependency.target_port}`;
+  return `${name} — ${where}`;
+}
+
+function dependencyDetails(dependency: ServiceDependency): string {
+  const evidence =
+    dependency.configured && dependency.observed
+      ? "configured and observed"
+      : dependency.observed
+        ? "observed"
+        : dependency.configured
+          ? "configured"
+          : null;
+  const resolution =
+    dependency.target_service_id === null
+      ? "unresolved"
+      : dependency.target_is_discovered
+        ? "host not enrolled"
+        : null;
+  return [dependency.kind, evidence, resolution].filter(Boolean).join(" · ");
+}
+
+function formatSeenAt(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+type DependencyTooltip = {
+  serviceId: number;
+  left: number;
+  top?: number;
+  bottom?: number;
+};
+
+export function ServiceTable({ services }: { services: Service[] }) {
+  const [tooltip, setTooltip] = useState<DependencyTooltip | null>(null);
+
+  // A fixed tooltip would drift from its row on scroll, so close it instead
+  useEffect(() => {
+    if (!tooltip) return;
+    const close = () => setTooltip(null);
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [tooltip]);
+
+  // Fixed positioning escapes the table's scroll container, which would clip the last rows
+  function openTooltip(service: Service, trigger: HTMLElement) {
+    const rect = trigger.getBoundingClientRect();
+    const opensAbove = rect.bottom > window.innerHeight * 0.6;
+    setTooltip({
+      serviceId: service.service_id,
+      left: rect.left,
+      ...(opensAbove
+        ? { bottom: window.innerHeight - rect.top + 6 }
+        : { top: rect.bottom + 6 }),
+    });
+  }
+
+  return (
+    <div className="table-scroll">
+      <table className="service-table">
+        <thead>
+          <tr>
+            <th>Host</th>
+            <th>Service</th>
+            <th>Type</th>
+            <th>Port</th>
+            <th>Bind address</th>
+            <th>Process</th>
+            <th>Dependencies</th>
+            <th>Last seen</th>
+          </tr>
+        </thead>
+        <tbody>
+          {services.map((service) => {
+            const tooltipId = `service-dependencies-${service.service_id}`;
+            const isOpen = tooltip?.serviceId === service.service_id;
+
+            return (
+              <tr key={service.service_id}>
+                <td>{service.host}</td>
+                <td>
+                  <button
+                    className="service-name"
+                    type="button"
+                    aria-describedby={isOpen ? tooltipId : undefined}
+                    onMouseEnter={(event) => openTooltip(service, event.currentTarget)}
+                    onMouseLeave={() => setTooltip(null)}
+                    onFocus={(event) => openTooltip(service, event.currentTarget)}
+                    onBlur={() => setTooltip(null)}
+                    onClick={(event) =>
+                      isOpen ? setTooltip(null) : openTooltip(service, event.currentTarget)
+                    }
+                  >
+                    {service.service_name}
+                  </button>
+                  {isOpen && (
+                    <div
+                      id={tooltipId}
+                      className="dependency-tooltip"
+                      role="tooltip"
+                      style={{ left: tooltip.left, top: tooltip.top, bottom: tooltip.bottom }}
+                    >
+                      <strong>{service.service_name} depends on</strong>
+                      {service.dependencies.length === 0 ? (
+                        <span className="dependency-none">No dependencies recorded.</span>
+                      ) : (
+                        <ul>
+                          {service.dependencies.map((dependency) => (
+                            <li key={dependency.dependency_id}>
+                              <span className="dependency-target">
+                                {dependencyTarget(dependency)}
+                              </span>
+                              <span className="dependency-meta">
+                                {dependencyDetails(dependency)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </td>
+                <td>{service.service_type}</td>
+                <td>{service.service_port ?? "—"}</td>
+                <td>{service.bind_address ?? "—"}</td>
+                <td>{service.process_name ?? "—"}</td>
+                <td>{service.dependencies.length}</td>
+                <td>{formatSeenAt(service.last_seen_at)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
