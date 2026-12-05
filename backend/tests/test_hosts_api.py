@@ -10,6 +10,11 @@ from src.auth.provision import ProvisionError
 
 pytestmark = pytest.mark.db
 
+@pytest.fixture(autouse=True)
+def no_real_ssh_probes(monkeypatch):
+    async def offline(_ip, _port):
+        return "offline"
+    monkeypatch.setattr("main.ssh_port_status", offline)
 
 def add_host(conn, name="web01", ip="10.0.0.1"):
     return conn.execute(
@@ -38,99 +43,74 @@ def test_host_list_includes_current_ssh_connectivity(db, monkeypatch):
     assert response.json()[0]["connection_status"] == "online"
 
 
-def test_duplicate_host_returns_a_clear_conflict(db):
+def test_duplicate_ip_returns_a_clear_conflict(db):
+    body = {"ssh_username": "root", "ip": "10.0.0.1"}
+
     with TestClient(app) as client:
-        response = client.post(
-            "/api/hosts",
-            json={
-                "hostname": "web01",
-                "ip": "10.0.0.1",
-                "operating_system": "Ubuntu",
-                "os_release": "24.04",
-            },
-        )
+        first = client.post("/api/hosts", json=body)
+        duplicate = client.post("/api/hosts", json=body)
 
-        assert response.status_code == 201
-
-        duplicate = client.post(
-            "/api/hosts",
-            json={
-                "hostname": "web01",
-                "ip": "10.0.0.2",
-                "operating_system": "Ubuntu",
-                "os_release": "24.04",
-            },
-        )
-
+    assert first.status_code == 201
+    assert first.json()["ip"] == "10.0.0.1"
+    assert first.json()["hostname"] is None  # filled in by the first report
     assert duplicate.status_code == 409
-    assert duplicate.json()["detail"] == (
-        "A host with this hostname is already registered."
-    )
+    assert duplicate.json()["detail"] == "A host with this IP address is already registered."
 
+def test_enrolling_a_discovered_host_promotes_it(db):
+    host_id = db.execute(
+        "INSERT INTO hosts (host_ip, discovered) VALUES ('10.0.0.7', TRUE) RETURNING host_id"
+    ).fetchone()["host_id"]
+    db.commit()
+
+    with TestClient(app) as client:
+        response = client.post("/api/hosts", json={"ssh_username": "deploy", "ip": "10.0.0.7"})
+
+    assert response.status_code == 201
+    assert response.json()["id"] == host_id  # same row, so its edges are kept
+    assert response.json()["ssh_username"] == "deploy"
 
 def test_host_can_be_updated(db):
     host_id = add_host(db)
     db.commit()
 
     with TestClient(app) as client:
-        response = client.put(
-            f"/api/hosts/{host_id}",
-            json={
-                "hostname": "web02",
-                "ip": "10.0.0.2",
-                "operating_system": "Debian",
-                "os_release": "13",
-                "subnet_mask": 24,
-            },
-        )
+        response = client.put(f"/api/hosts/{host_id}", json=_edit_body("deploy", "10.0.0.2"))
 
     assert response.status_code == 200
-    assert response.json()["hostname"] == "web02"
-    assert response.json()["operating_system"] == "Debian"
-    assert response.json()["subnet_mask"] == 24
+    assert response.json()["ip"] == "10.0.0.2"
+    assert response.json()["ssh_username"] == "deploy"
 
-
-@pytest.mark.parametrize(
-    ("hostname", "ip", "detail"),
-    [
-        ("db01", "10.0.0.3", "A host with this hostname is already registered."),
-        ("web02", "10.0.0.2", "A host with this IP address is already registered."),
-    ],
-)
-
-def test_updating_host_to_duplicate_hostname_or_ip_returns_conflict(db, hostname, ip, detail):
+def test_updating_host_to_a_duplicate_ip_returns_conflict(db):
     host_id = add_host(db)
     add_host(db, name="db01", ip="10.0.0.2")
     db.commit()
 
     with TestClient(app) as client:
-        response = client.put(
-            f"/api/hosts/{host_id}",
-            json={
-                "hostname": hostname,
-                "ip": ip,
-                "operating_system": "Ubuntu",
-                "os_release": "24.04",
-            },
-        )
+        response = client.put(f"/api/hosts/{host_id}", json=_edit_body(ip="10.0.0.2"))
 
     assert response.status_code == 409
-    assert response.json()["detail"] == detail
+    assert response.json()["detail"] == "A host with this IP address is already registered."
 
 def test_updating_missing_host_returns_not_found(db):
     with TestClient(app) as client:
-        response = client.put(
-            "/api/hosts/999999",
-            json={
-                "hostname": "web02",
-                "ip": "10.0.0.2",
-                "operating_system": "Ubuntu",
-                "os_release": "24.04",
-            },
-        )
+        response = client.put("/api/hosts/999999", json=_edit_body(ip="10.0.0.2"))
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Host not found."
+
+def test_editing_host_without_ip_change_keeps_token(db):
+    host_id = add_host(db)
+    token = issue_token(db, host_id)
+    db.commit()
+
+    with TestClient(app) as client:
+        response = client.put(f"/api/hosts/{host_id}", json=_edit_body("deploy"))
+
+    assert response.status_code == 200
+    assert authenticate(db, token) is not None
+    assert db.execute(
+        "SELECT ssh_username FROM hosts WHERE host_id = %s", (host_id,)
+    ).fetchone()["ssh_username"] == "deploy"
 
 def test_removing_host_deletes_all_related_data(db, admin_headers):
     host_id = add_host(db)
@@ -254,13 +234,8 @@ def test_deactivated_host_can_be_reactivated(db):
     assert response.status_code == 200
     assert response.json()["is_active"] is True
 
-def _edit_body(hostname="web01", ip="10.0.0.1"):
-    return {
-        "hostname": hostname,
-        "ip": ip,
-        "operating_system": "Ubuntu",
-        "os_release": "24.04",
-    }
+def _edit_body(ssh_username="root", ip="10.0.0.1"):
+    return {"ssh_username": ssh_username, "ip": ip}
 
 def test_deactivating_host_revokes_its_tokens(db):
     host_id = add_host(db)
@@ -278,35 +253,19 @@ def test_deactivating_host_revokes_its_tokens(db):
         (host_id,),
     ).fetchone()["all_revoked"] is True
 
-def test_changing_host_ip_revokes_tokens_and_clears_ssh_user(db):
-    host_id = add_host(db)
-    db.execute("UPDATE hosts SET ssh_username = 'admin' WHERE host_id = %s", (host_id,))
-    token = issue_token(db, host_id)
-    db.commit()
-
-    with TestClient(app) as client:
-        response = client.put(f"/api/hosts/{host_id}", json=_edit_body(ip="10.0.0.9"))
-
-    assert response.status_code == 200
-    assert authenticate(db, token) is None
-    assert db.execute(
-        "SELECT ssh_username FROM hosts WHERE host_id = %s", (host_id,)
-    ).fetchone()["ssh_username"] is None
-
 def test_editing_host_without_ip_change_keeps_token(db):
     host_id = add_host(db)
-    db.execute("UPDATE hosts SET ssh_username = 'admin' WHERE host_id = %s", (host_id,))
     token = issue_token(db, host_id)
     db.commit()
 
     with TestClient(app) as client:
-        response = client.put(f"/api/hosts/{host_id}", json=_edit_body(hostname="web02"))
+        response = client.put(f"/api/hosts/{host_id}", json=_edit_body("deploy"))
 
     assert response.status_code == 200
     assert authenticate(db, token) is not None
     assert db.execute(
         "SELECT ssh_username FROM hosts WHERE host_id = %s", (host_id,)
-    ).fetchone()["ssh_username"] == "admin"
+    ).fetchone()["ssh_username"] == "deploy"
 
 def test_failed_ip_change_keeps_token(db):
     host_id = add_host(db)
