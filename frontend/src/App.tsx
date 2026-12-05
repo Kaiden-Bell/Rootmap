@@ -503,7 +503,7 @@ function App() {
       const hostLabel = host.hostname ?? host.ip;
 
       setHostNotice(
-        `Token ${host.has_token ? "rotated" : "installed"} on ${hostLabel}`,
+        `Token ${host.has_token ? "rotated" : "installed"} on ${hostLabel}.`,
       );
     } catch (error) {
       setHostError(

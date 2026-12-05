@@ -51,6 +51,12 @@ const sshKey = {
   path: "/root/.config/rootmap/id_ed25519",
 };
 
+const unknownHostKey = {
+  status: "unknown",
+  key_type: "ssh-ed25519",
+  fingerprint: "SHA256:test",
+};
+
 const dbHost: Host = {
   ...webHost,
   id: 2,
@@ -631,7 +637,8 @@ describe("host management", () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [] })
       .mockResolvedValueOnce({ ok: true, json: async () => webHost })
-      .mockResolvedValueOnce({ ok: true, json: async () => sshKey });
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
+      .mockResolvedValueOnce({ ok: true, json: async () => unknownHostKey });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
@@ -649,9 +656,9 @@ describe("host management", () => {
     await screen.findByText(/ssh-ed25519 AAAAtest rootmap-head/);
     expect(dialog.textContent).toContain("Host ID 1");
     expect(dialog.textContent).toContain("ssh-ed25519 AAAAtest rootmap-head");
-    expect(dialog.textContent).toContain(
-      "ssh -i /root/.config/rootmap/id_ed25519 root@10.0.0.5 true",
-    );
+    await screen.findByText("SHA256:test");
+    expect(dialog.textContent).toContain("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub");
+    expect(dialog.textContent).toContain("Expected Output: SHA256:test");
     expect(screen.getAllByRole("button", { name: /^Copy / })).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Copy SSH key command" }));
     expect(writeText).toHaveBeenCalledWith(
@@ -670,6 +677,41 @@ describe("host management", () => {
         ssh_username: "root",
         ip: "10.0.0.5",
       }),
+    });
+  });
+
+  it("trusts a host key from the install dialog", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin", must_change_password: false, access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
+      .mockResolvedValueOnce({ ok: true, json: async () => unknownHostKey })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ...unknownHostKey, status: "trusted" }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await openHosts(user);
+    await screen.findByText("web-01");
+    await chooseHostAction(user, "web-01", "install");
+    await user.click(await screen.findByRole("button", { name: "Trust this host" }));
+
+    expect(
+      await screen.findByText("Host key trusted (ssh-ed25519 SHA256:test)."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Trust this host" })).toBeNull();
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1/host-key", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer admin-session" },
+      body: JSON.stringify({ fingerprint: "SHA256:test" }),
     });
   });
 
