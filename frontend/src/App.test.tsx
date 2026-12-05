@@ -4,14 +4,33 @@ import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App, { HostTable } from "./App";
 
+const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+
 afterEach(() => {
   cleanup();
   window.localStorage.removeItem("rootmap-theme");
+  if (originalClipboardDescriptor) {
+    Object.defineProperty(navigator, "clipboard", originalClipboardDescriptor);
+  } else {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 type Host = ComponentProps<typeof HostTable>["hosts"][number];
+type HostActionOption = "edit" | "install" | "provision-token" | "collect" | "status" | "remove";
+
+async function chooseHostAction(
+  user: ReturnType<typeof userEvent.setup>,
+  hostname: string,
+  action: HostActionOption,
+) {
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: `Host actions for ${hostname}` }),
+    action,
+  );
+}
 
 const webHost: Host = {
   id: 1,
@@ -20,17 +39,22 @@ const webHost: Host = {
   operating_system: "Ubuntu",
   os_release: "20.04",
   subnet_mask: 24,
-  collection_interval: 60,
   is_active: true,
   ssh_port: 22,
   connection_status: "online",
-  ssh_username: null,
+  ssh_username: "root",
+  has_token: false,
 };
 
 const sshKey = {
   public_key: "ssh-ed25519 AAAAtest rootmap-head",
-  fingerprint: "SHA256:test",
   path: "/root/.config/rootmap/id_ed25519",
+};
+
+const unknownHostKey = {
+  status: "unknown",
+  key_type: "ssh-ed25519",
+  fingerprint: "SHA256:test",
 };
 
 const dbHost: Host = {
@@ -43,33 +67,91 @@ const dbHost: Host = {
 };
 
 describe("HostTable", () => {
-  it("shows host connectivity without a monitoring column", () => {
+  it("combines host details and shows reachability as Yes or No", () => {
     render(<HostTable hosts={[webHost, dbHost]} />);
 
+    expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
+      "ID",
+      "Hostname",
+      "IP/Subnet",
+      "Operating system",
+      "Reachable",
+      "SSH username",
+      "SSH port",
+    ]);
     expect(screen.getByText("web-01")).toBeTruthy();
     expect(screen.getByText("db-01")).toBeTruthy();
-    expect(screen.getByRole("status", { name: "Online" })).toBeTruthy();
-    expect(screen.getByRole("status", { name: "Offline" })).toBeTruthy();
+    expect(screen.getByText("10.0.0.5/24")).toBeTruthy();
+    expect(screen.getByText("10.0.0.6/—")).toBeTruthy();
+    expect(screen.getAllByText("Ubuntu 20.04")).toHaveLength(2);
+    expect(screen.getByRole("status", { name: "Yes" }).className).toContain("is-online");
+    expect(screen.getByRole("status", { name: "No" }).className).toContain("is-offline");
     expect(screen.queryByRole("columnheader", { name: "Monitoring" })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "OS release" })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Subnet mask" })).toBeNull();
     expect(screen.queryByText("Enabled")).toBeNull();
     expect(screen.queryByText("Disabled")).toBeNull();
   });
 
-  it("uses the action column for removing hosts instead of monitoring", async () => {
+  it("treats unknown reachability as No", () => {
+    render(<HostTable hosts={[{ ...webHost, connection_status: "unknown" }]} />);
+
+    expect(screen.getByRole("status", { name: "No" }).className).toContain("is-offline");
+  });
+
+  it("renders host actions in the action column", () => {
+    render(<HostTable hosts={[webHost]} onEdit={vi.fn()} onRemove={vi.fn()} />);
+
+    expect(screen.getByRole("columnheader", { name: "Actions" })).toBeTruthy();
+    const actions = screen.getByRole("combobox", { name: "Host actions for web-01" });
+    expect(actions).toBeTruthy();
+    expect(actions.querySelector('option[value=""]')?.hasAttribute("hidden")).toBe(true);
+    expect(screen.queryByRole("columnheader", { name: "Monitoring" })).toBeNull();
+  });
+
+  it("dispatches host operations from the action chip", async () => {
     const user = userEvent.setup();
+    const provisionedHost = { ...webHost, has_token: true };
+    const onEdit = vi.fn();
     const onRemove = vi.fn();
-    render(<HostTable hosts={[webHost]} onEdit={vi.fn()} onRemove={onRemove} />);
+    const onSetStatus = vi.fn();
+    const onProvisionToken = vi.fn();
+    const onCollect = vi.fn();
+    const onInstall = vi.fn();
+    render(
+      <HostTable
+        hosts={[provisionedHost]}
+        onEdit={onEdit}
+        onRemove={onRemove}
+        onSetStatus={onSetStatus}
+        onProvisionToken={onProvisionToken}
+        onCollect={onCollect}
+        onInstall={onInstall}
+      />,
+    );
 
-    await user.click(screen.getByRole("button", { name: "Remove host web-01" }));
+    await chooseHostAction(user, "web-01", "edit");
+    await chooseHostAction(user, "web-01", "install");
+    await chooseHostAction(user, "web-01", "provision-token");
+    await chooseHostAction(user, "web-01", "collect");
+    await chooseHostAction(user, "web-01", "status");
+    await chooseHostAction(user, "web-01", "remove");
 
-    expect(onRemove).toHaveBeenCalledWith(webHost);
-    expect(screen.queryByRole("button", { name: /Enable monitoring/ })).toBeNull();
+    expect(onEdit).toHaveBeenCalledWith(provisionedHost);
+    expect(onProvisionToken).toHaveBeenCalledWith(provisionedHost);
+    expect(onInstall).toHaveBeenCalledWith(provisionedHost);
+    expect(onCollect).toHaveBeenCalledWith(provisionedHost);
+    expect(onSetStatus).toHaveBeenCalledWith(provisionedHost, false);
+    expect(onRemove).toHaveBeenCalledWith(provisionedHost);
   });
 });
 
 describe("host management", () => {
   async function signIn(user: ReturnType<typeof userEvent.setup>) {
-    expect(screen.getByRole("heading", { name: "Welcome to RootMap" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(screen.queryByText(/Sign in to review your infrastructure/i)).toBeNull();
+    expect(screen.queryByText(/infrastructure data stays on this device/i)).toBeNull();
+    expect(screen.queryByText("Discover. Understand. Simplify.")).toBeNull();
     expect(screen.queryByText(/local head node/i)).toBeNull();
     expect(screen.queryByText("Locally hosted · Evidence backed")).toBeNull();
     await user.type(screen.getByLabelText("Username"), "admin");
@@ -86,7 +168,7 @@ describe("host management", () => {
     await screen.findByRole("heading", { name: "Hosts" });
   }
 
-  it("revokes the server session before signing out", async () => {
+  it("returns to the dashboard after each login", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
@@ -96,17 +178,28 @@ describe("host management", () => {
         }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [] })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ message: "Signed out." }) });
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ message: "Signed out." }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin", must_change_password: false, access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [] });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
     await signIn(user);
+    await user.click(screen.getByRole("button", { name: "Hosts" }));
+    await screen.findByRole("heading", { name: "Hosts" });
     await user.click(screen.getByRole("button", { name: "Sign out" }));
-    expect(await screen.findByRole("heading", { name: "Welcome to RootMap" })).toBeTruthy();
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/logout", {
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(fetchMock).toHaveBeenNthCalledWith(3, "/api/logout", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer admin-session" },
     });
+    await signIn(user);
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeTruthy();
   });
 
   it("reports a sign-out failure and keeps the session available to retry", async () => {
@@ -131,12 +224,18 @@ describe("host management", () => {
 
   it("ignores a host refresh started before a successful deletion", async () => {
     const user = userEvent.setup();
-    const intervalSpy = vi.spyOn(window, "setInterval");
     let resolveRefresh!: (response: { ok: boolean; json: () => Promise<Host[]> }) => void;
     const pendingRefresh = new Promise<{ ok: boolean; json: () => Promise<Host[]> }>(
       (resolve) => { resolveRefresh = resolve; },
     );
-    const fetchMock = vi.fn()
+    let resolveDelete!: (
+      response: { ok: boolean; json: () => Promise<{ message: string }> },
+    ) => void;
+    const pendingDelete = new Promise<{
+      ok: boolean;
+      json: () => Promise<{ message: string }>;
+    }>((resolve) => { resolveDelete = resolve; });
+       const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({
@@ -144,17 +243,23 @@ describe("host management", () => {
         }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
-      .mockReturnValueOnce(pendingRefresh)
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ message: "Host removed." }) });
+      .mockReturnValueOnce(pendingDelete)
+      .mockReturnValueOnce(pendingRefresh);
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("confirm", vi.fn(() => true));
     render(<App />);
 
     await openHosts(user);
-    const refresh = intervalSpy.mock.calls.find(([, delay]) => delay === 30_000)?.[0];
-    if (typeof refresh !== "function") throw new Error("Host refresh interval not found.");
-    act(() => refresh());
-    await user.click(screen.getByRole("button", { name: "Remove host web-01" }));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await chooseHostAction(user, "web-01", "remove");
+    expect(fetchMock.mock.calls[2][0]).toBe("/api/hosts/1");
+    await user.click(screen.getByRole("button", { name: "Refresh hosts" }));
+    expect(fetchMock.mock.calls[3][0]).toBe("/api/hosts");
+    await act(async () => {
+      resolveDelete({ ok: true, json: async () => ({ message: "Host removed." }) });
+      await pendingDelete;
+    });
+    await screen.findByRole("button", { name: "Refresh hosts" });
     expect(screen.queryByText("web-01")).toBeNull();
     await act(async () => {
       resolveRefresh({ ok: true, json: async () => [webHost] });
@@ -163,13 +268,9 @@ describe("host management", () => {
     expect(screen.queryByText("web-01")).toBeNull();
   });
 
-  it("does not start overlapping periodic host refreshes", async () => {
+  it("checks reachability only when the user refreshes hosts", async () => {
     const user = userEvent.setup();
     const intervalSpy = vi.spyOn(window, "setInterval");
-    let resolveHosts!: (response: { ok: boolean; json: () => Promise<Host[]> }) => void;
-    const pendingHosts = new Promise<{ ok: boolean; json: () => Promise<Host[]> }>(
-      (resolve) => { resolveHosts = resolve; },
-    );
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
@@ -177,25 +278,27 @@ describe("host management", () => {
           username: "admin", must_change_password: false, access_token: "admin-session",
         }),
       })
-      .mockReturnValueOnce(pendingHosts)
-      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] });
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [{ ...webHost, connection_status: "offline" }],
+      });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
-    await signIn(user);
-    const refresh = intervalSpy.mock.calls.find(([, delay]) => delay === 30_000)?.[0];
-    if (typeof refresh !== "function") throw new Error("Host refresh interval not found.");
-    act(() => { refresh(); refresh(); });
+    await openHosts(user);
+    expect(await screen.findByRole("status", { name: "Yes" })).toBeTruthy();
+    expect(intervalSpy.mock.calls.some(([, delay]) => delay === 30_000)).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      resolveHosts({ ok: true, json: async () => [webHost] });
-      await pendingHosts;
-    });
-    await act(async () => { refresh(); });
+
+    await user.click(screen.getByRole("button", { name: "Refresh hosts" }));
+
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(await screen.findByRole("status", { name: "No" })).toBeTruthy();
+    expect(fetchMock.mock.calls[2][0]).toBe("/api/hosts");
   });
 
-  it("shows dashboard placeholders and starts the breadcrumb with the current page", async () => {
+  it("shows dashboard placeholders without redundant page metadata", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
@@ -212,13 +315,18 @@ describe("host management", () => {
     expect(screen.getByText("Discovered services")).toBeTruthy();
     expect(screen.getByText("Dependencies")).toBeTruthy();
     expect(screen.getByText("Last collection")).toBeTruthy();
-    expect(screen.getByText("Recent collections")).toBeTruthy();
-    expect(screen.getByText("System status")).toBeTruthy();
-    expect(screen.getByText("No collection runs yet.")).toBeTruthy();
-    expect(screen.getAllByText("Not available", { exact: true })).toHaveLength(5);
+    expect(document.querySelector("p.eyebrow, p.muted")).toBeNull();
+    expect(document.querySelector(".breadcrumb")).toBeNull();
 
-    const breadcrumb = screen.getByText("Dashboard", { selector: ".breadcrumb span" });
-    expect(breadcrumb.parentElement?.textContent).toBe("Dashboard");
+    await user.click(screen.getByRole("button", { name: "Collections" }));
+    expect(screen.getByRole("heading", { name: "Collections" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New collection" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Collection history" })).toBeTruthy();
+    expect(document.querySelector("p.eyebrow, p.muted")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Dependency Graph" }));
+    expect(screen.getByRole("heading", { name: "Dependency Graph" })).toBeTruthy();
+    expect(document.querySelector("p.eyebrow, p.muted")).toBeNull();
   });
 
   it("shows account, appearance, and user settings without a Search page", async () => {
@@ -250,7 +358,7 @@ describe("host management", () => {
     expect(screen.getByRole("heading", { name: "Account" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Change password" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Appearance" })).toBeTruthy();
-    expect(screen.getByText("Light theme is active.")).toBeTruthy();
+    expect(screen.queryByText(/theme is active/i)).toBeNull();
     expect(screen.queryByRole("heading", { name: "User management" })).toBeNull();
     expect(screen.queryByText("admin (you)")).toBeNull();
     expect(screen.getByRole("button", { name: "User management" })).toBeTruthy();
@@ -259,7 +367,7 @@ describe("host management", () => {
     expect(screen.getByRole("switch", { name: "Dark mode" }).getAttribute("aria-checked"))
       .toBe("true");
     expect(document.documentElement.dataset.theme).toBe("dark");
-    expect(screen.getByText("Dark theme is active.")).toBeTruthy();
+    expect(screen.queryByText(/theme is active/i)).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "User management" }));
     expect(screen.getByRole("heading", { name: "User management" })).toBeTruthy();
@@ -517,6 +625,11 @@ describe("host management", () => {
 
   it("registers a host with the current API fields", async () => {
     const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
@@ -524,29 +637,35 @@ describe("host management", () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [] })
       .mockResolvedValueOnce({ ok: true, json: async () => webHost })
-      .mockResolvedValueOnce({ ok: true, json: async () => sshKey });
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
+      .mockResolvedValueOnce({ ok: true, json: async () => unknownHostKey });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
     await openHosts(user);
     await user.click(screen.getByRole("button", { name: "＋ Add host" }));
-    await user.type(screen.getByLabelText("Hostname"), "web-01");
+    await user.type(screen.getByLabelText("SSH User"), "root");
     await user.type(screen.getByLabelText("IP address"), "10.0.0.5");
-    await user.type(screen.getByLabelText("Operating system"), "Ubuntu");
-    await user.type(screen.getByLabelText("OS release"), "20.04");
-    await user.type(screen.getByLabelText("Subnet mask"), "24");
     await user.click(screen.getByRole("button", { name: "Register host" }));
 
     expect(await screen.findByText("web-01")).toBeTruthy();
-    const notice = screen.getByText(/Added web-01 as host ID/).closest('[role="status"]')!;
-    expect(notice.textContent).toContain("Added web-01 as host ID 1.");
-    expect(await screen.findByText(/ssh-ed25519 AAAAtest rootmap-head/)).toBeTruthy();
-    expect(notice.textContent).toContain(
-      "ssh -i /root/.config/rootmap/id_ed25519 root@10.0.0.5 true",
-    );
-    expect(notice.textContent).toContain("Provision token");
-    expect(notice.textContent).not.toContain("grant --host-id");
     expect(screen.getByRole("columnheader", { name: "ID" })).toBeTruthy();
+
+    await chooseHostAction(user, "web-01", "install");
+    const dialog = await screen.findByRole("dialog", { name: "Install web-01" });
+    await screen.findByText(/ssh-ed25519 AAAAtest rootmap-head/);
+    expect(dialog.textContent).toContain("Host ID 1");
+    expect(dialog.textContent).toContain("ssh-ed25519 AAAAtest rootmap-head");
+    await screen.findByText("SHA256:test");
+    expect(dialog.textContent).toContain("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub");
+    expect(dialog.textContent).toContain("Expected Output: SHA256:test");
+    expect(screen.getAllByRole("button", { name: /^Copy / })).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Copy SSH key command" }));
+    expect(writeText).toHaveBeenCalledWith(
+      "mkdir -p ~/.ssh && echo 'ssh-ed25519 AAAAtest rootmap-head' >> ~/.ssh/authorized_keys",
+    );
+    expect(screen.getByText("SSH key command copied.")).toBeTruthy();
+
     expect(fetchMock).toHaveBeenCalledWith("/api/ssh-key", {
       method: "GET",
       headers: { "Content-Type": "application/json" },
@@ -555,12 +674,44 @@ describe("host management", () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        hostname: "web-01",
+        ssh_username: "root",
         ip: "10.0.0.5",
-        operating_system: "Ubuntu",
-        os_release: "20.04",
-        subnet_mask: 24,
       }),
+    });
+  });
+
+  it("trusts a host key from the install dialog", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          username: "admin", must_change_password: false, access_token: "admin-session",
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
+      .mockResolvedValueOnce({ ok: true, json: async () => unknownHostKey })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ...unknownHostKey, status: "trusted" }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await openHosts(user);
+    await screen.findByText("web-01");
+    await chooseHostAction(user, "web-01", "install");
+    await user.click(await screen.findByRole("button", { name: "Trust this host" }));
+
+    expect(
+      await screen.findByText("Host key trusted (ssh-ed25519 SHA256:test)."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Trust this host" })).toBeNull();
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1/host-key", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer admin-session" },
+      body: JSON.stringify({ fingerprint: "SHA256:test" }),
     });
   });
 
@@ -588,7 +739,7 @@ describe("host management", () => {
     render(<App />);
 
     await openHosts(user);
-    await user.click(screen.getByRole("button", { name: "Remove host web-01" }));
+    await chooseHostAction(user, "web-01", "remove");
 
     expect(confirmMock).toHaveBeenCalledWith(
       "Are you sure you want to delete web-01?\n\n" +
@@ -599,7 +750,7 @@ describe("host management", () => {
     expect(screen.getByText("web-01")).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    await user.click(screen.getByRole("button", { name: "Remove host web-01" }));
+    await chooseHostAction(user, "web-01", "remove");
 
     expect(screen.queryByText("web-01")).toBeNull();
     expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1", {
@@ -645,22 +796,31 @@ describe("host management", () => {
     expect(screen.getByText("db-01")).toBeTruthy();
     expect(screen.queryByText("web-01")).toBeNull();
     await user.clear(search);
-    await user.selectOptions(screen.getByLabelText("Connectivity"), "offline");
+    await user.selectOptions(screen.getByLabelText("Reachable"), "no");
 
     expect(screen.getByText("db-01")).toBeTruthy();
     expect(screen.queryByText("web-01")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Export CSV" }));
+    expect(screen.getByRole("button", { name: "Download hosts as CSV" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh hosts" })).toBeTruthy();
+    expect(screen.queryByText("Export CSV")).toBeNull();
+    expect(screen.queryByText("Refresh")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Download hosts as CSV" }));
 
     const csv = await createObjectURL.mock.calls[0][0].text();
     expect(csv.split("\n")[0]).toMatch(/^"?ID"?,/);
     expect(csv).toContain("db-01");
+    expect(csv).toContain('"10.0.0.6/—"');
+    expect(csv).toContain('"Ubuntu 20.04"');
+    expect(csv).toContain("No");
+    expect(csv).not.toContain("OS release");
+    expect(csv).not.toContain("Subnet mask");
     expect(csv).not.toContain("web-01");
     expect(csv).not.toContain("Monitoring");
   });
 
   it("prioritizes an exact hostname over matches in other host fields", async () => {
     const user = userEvent.setup();
-    const hostWithMatchingIp = { ...dbHost, ip: webHost.hostname };
+    const hostWithMatchingIp = { ...dbHost, ip: webHost.hostname ?? "" };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
@@ -682,7 +842,7 @@ describe("host management", () => {
 
   it("edits a host and sends updated details to the API", async () => {
     const user = userEvent.setup();
-    const updatedHost = { ...webHost, operating_system: "Debian" };
+    const updatedHost = { ...webHost, ip: "10.0.0.7", ssh_username: "deploy" };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
@@ -695,21 +855,21 @@ describe("host management", () => {
 
     await openHosts(user);
     await screen.findByText("web-01");
-    await user.click(screen.getByRole("button", { name: "Edit web-01" }));
-    await user.clear(screen.getByLabelText("Operating system"));
-    await user.type(screen.getByLabelText("Operating system"), "Debian");
+    await chooseHostAction(user, "web-01", "edit");
+    await user.clear(screen.getByLabelText("SSH User"));
+    await user.type(screen.getByLabelText("SSH User"), "deploy");
+    await user.clear(screen.getByLabelText("IP address"));
+    await user.type(screen.getByLabelText("IP address"), "10.0.0.7");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
-    expect(await screen.findByText("Debian")).toBeTruthy();
+    expect(await screen.findByText("10.0.0.7/24")).toBeTruthy();
+    expect(screen.getByText("deploy")).toBeTruthy();
     expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        hostname: "web-01",
-        ip: "10.0.0.5",
-        operating_system: "Debian",
-        os_release: "20.04",
-        subnet_mask: 24,
+        ssh_username: "deploy",
+        ip: "10.0.0.7",
       }),
     });
   });
@@ -737,12 +897,12 @@ describe("host management", () => {
 
     await openHosts(user);
     await screen.findByText("web-01");
-    await user.click(screen.getByRole("button", { name: "Remove host web-01" }));
+    await chooseHostAction(user, "web-01", "remove");
 
     expect(await screen.findByText("Host could not be removed.")).toBeTruthy();
     expect(screen.getByText("web-01")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Remove host web-01" }).hasAttribute("disabled"),
+      screen.getByRole("combobox", { name: "Host actions for web-01" }).hasAttribute("disabled"),
     ).toBe(false);
   });
 
@@ -766,10 +926,8 @@ describe("host management", () => {
 
     await openHosts(user);
     await user.click(screen.getByRole("button", { name: "＋ Add host" }));
-    await user.type(screen.getByLabelText("Hostname"), "web-01");
+    await user.type(screen.getByLabelText("SSH User"), "root");
     await user.type(screen.getByLabelText("IP address"), "10.0.0.5");
-    await user.type(screen.getByLabelText("Operating system"), "Ubuntu");
-    await user.type(screen.getByLabelText("OS release"), "20.04");
     await user.click(screen.getByRole("button", { name: "Register host" }));
 
     expect(
@@ -797,10 +955,8 @@ describe("host management", () => {
 
     await openHosts(user);
     await user.click(screen.getByRole("button", { name: "＋ Add host" }));
-    await user.type(screen.getByLabelText("Hostname"), "web-01");
+    await user.type(screen.getByLabelText("SSH User"), "root");
     await user.type(screen.getByLabelText("IP address"), "10.0.0.5");
-    await user.type(screen.getByLabelText("Operating system"), "Ubuntu");
-    await user.type(screen.getByLabelText("OS release"), "20.04");
     await user.click(screen.getByRole("button", { name: "Register host" }));
 
     expect(await screen.findByText("Request failed (502).")).toBeTruthy();
@@ -808,7 +964,7 @@ describe("host management", () => {
 
   it("provisions a token from the hosts table", async () => {
     const user = userEvent.setup();
-    const provisionedHost = { ...webHost, ssh_username: "root" };
+    const provisionedHost = { ...webHost, has_token: true };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
@@ -822,18 +978,18 @@ describe("host management", () => {
     await openHosts(user);
     await screen.findByText("web-01");
     expect(
-      screen.getByRole("button", { name: "Collect now from web-01" }).hasAttribute("disabled"),
+      screen.getByRole("option", { name: "Collect now" }).hasAttribute("disabled"),
     ).toBe(true);
-    await user.click(screen.getByRole("button", { name: "Provision token for web-01" }));
+    await chooseHostAction(user, "web-01", "provision-token");
 
     expect(await screen.findByText("Token installed on web-01.")).toBeTruthy();
     expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1/token", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
     });
-    expect(screen.getByRole("button", { name: "Rotate token for web-01" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Rotate token" })).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Collect now from web-01" }).hasAttribute("disabled"),
+      screen.getByRole("option", { name: "Collect now" }).hasAttribute("disabled"),
     ).toBe(false);
   });
 
@@ -855,15 +1011,15 @@ describe("host management", () => {
 
     await openHosts(user);
     await screen.findByText("web-01");
-    await user.click(screen.getByRole("button", { name: "Provision token for web-01" }));
+    await chooseHostAction(user, "web-01", "provision-token");
 
     expect(await screen.findByText("SSH login as root@10.0.0.5 was rejected.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Provision token for web-01" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Provision token" })).toBeTruthy();
   });
 
   it("collects from a provisioned host and shows the scan", async () => {
     const user = userEvent.setup();
-    const provisionedHost = { ...webHost, ssh_username: "root" };
+    const provisionedHost = { ...webHost, has_token: true };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
@@ -873,16 +1029,17 @@ describe("host management", () => {
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({ scan_id: 12, message: "Report accepted (scan 12)." }),
-      });
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => [provisionedHost] });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
     await openHosts(user);
     await screen.findByText("web-01");
-    await user.click(screen.getByRole("button", { name: "Collect now from web-01" }));
+    await chooseHostAction(user, "web-01", "collect");
 
     expect(await screen.findByText("Collected web-01 (scan 12).")).toBeTruthy();
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1/collect", {
+    expect(fetchMock).toHaveBeenCalledWith("/api/hosts/1/collect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
     });

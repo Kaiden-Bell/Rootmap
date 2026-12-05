@@ -9,6 +9,7 @@ import threading
 import paramiko
 import pytest
 
+from src.auth.auth import issue_token
 from src.auth import authenticate, hash_token, ssh_keys
 from src.auth import provision as prov
 from src.auth.provision import (
@@ -251,7 +252,7 @@ def test_sudo_failure_stops_before_anything_is_installed(db, fake_ssh, server_ke
 
     assert fake_ssh.tokens == []
     assert token_count(db, host_id) == 0
-    assert ssh_username(db, host_id) is None
+    assert ssh_username(db, host_id) != "admin"
 
 @pytest.mark.db
 def test_failed_install_leaves_no_token_behind(db, fake_ssh, server_key):
@@ -283,7 +284,7 @@ def test_failed_key_login_rolls_back(db, fake_ssh, server_key):
 
     assert fake_ssh.commands == []
     assert token_count(db, host_id) == 0
-    assert ssh_username(db, host_id) is None
+    assert ssh_username(db, host_id) != "admin"
 
 @pytest.mark.db
 def test_root_grant_skips_sudo(db, fake_ssh, server_key):
@@ -397,8 +398,9 @@ def test_dashboard_provision_explains_a_missing_key(db, fake_ssh, server_key):
     assert token_count(db, host_id) == 0
 
 # --- dashboard: collect now (DB) ---------------------------------------------
-def set_ssh_user(conn, host_id, user="root"):
-    conn.execute("UPDATE hosts SET ssh_username = %s WHERE host_id = %s", (user, host_id))
+def give_token(conn, host_id):
+    """Mark a host as provisioned: it has an active token."""
+    issue_token(conn, host_id)
     conn.commit()
 
 @pytest.mark.db
@@ -413,7 +415,7 @@ def test_collect_runs_the_collector_with_the_head_url(db, fake_ssh, server_key, 
     monkeypatch.delenv("ROOTMAP_PUBLIC_URL", raising=False)
     monkeypatch.delenv("ROOTMAP_API_PORT", raising=False)
     host_id = add_host(db)
-    set_ssh_user(db, host_id)
+    give_token(db, host_id)
 
     result = collect_host(db, host_id, server_key=server_key)
 
@@ -428,7 +430,7 @@ def test_collect_runs_the_collector_with_the_head_url(db, fake_ssh, server_key, 
 def test_collect_uses_the_configured_public_url(db, fake_ssh, server_key, monkeypatch):
     monkeypatch.setenv("ROOTMAP_PUBLIC_URL", "https://rootmap.lab/")
     host_id = add_host(db)
-    set_ssh_user(db, host_id)
+    give_token(db, host_id)
 
     collect_host(db, host_id, server_key=server_key)
 
@@ -437,7 +439,7 @@ def test_collect_uses_the_configured_public_url(db, fake_ssh, server_key, monkey
 @pytest.mark.db
 def test_collect_explains_a_missing_collector(db, fake_ssh, server_key):
     host_id = add_host(db)
-    set_ssh_user(db, host_id)
+    give_token(db, host_id)
     fake_ssh.collect_status = 127
 
     with pytest.raises(ProvisionError, match="install_client.sh"):
@@ -446,7 +448,7 @@ def test_collect_explains_a_missing_collector(db, fake_ssh, server_key):
 @pytest.mark.db
 def test_collect_surfaces_the_collector_error(db, fake_ssh, server_key):
     host_id = add_host(db)
-    set_ssh_user(db, host_id)
+    give_token(db, host_id)
     fake_ssh.collect_status = 1
 
     with pytest.raises(ProvisionError, match="exit 1"):
@@ -456,7 +458,7 @@ def test_collect_surfaces_the_collector_error(db, fake_ssh, server_key):
 def test_collect_gives_up_on_a_hung_collector(db, fake_ssh, server_key, monkeypatch):
     monkeypatch.setattr(prov, "COLLECT_TIMEOUT_SECONDS", 0.01)
     host_id = add_host(db)
-    set_ssh_user(db, host_id)
+    give_token(db, host_id)
     fake_ssh.hang_collect = True
 
     with pytest.raises(ProvisionError, match="timed out after 0.01s"):

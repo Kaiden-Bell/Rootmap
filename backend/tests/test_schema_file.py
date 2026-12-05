@@ -16,6 +16,7 @@ EXPECTED_TABLES = {
     "roles",
     "users",
     "user_sessions",
+    "host_addresses",
 }
 
 SQL = SCHEMA_FILE.read_text()
