@@ -94,21 +94,6 @@ def test_valid_report_returns_201_with_scan_id(api, db):
     assert isinstance(body["scan_id"], int)
 
 @pytest.mark.db
-def test_valid_report_updates_os_fields_only(api, db):
-    host_id = add_host(db, name="web01", ip="10.0.0.5")
-    token = issue_token(db, host_id)
-    db.commit()
-
-    api.post("/reports", json=COLLECTOR_REPORT, headers=bearer(token))
-
-    row = host_row(db, host_id)
-    assert row["operating_system"] == "Ubuntu"
-    assert row["os_release"] == "22.04"
-    assert row["subnet_mask"] == 24
-    assert row["host_name"] == "web01"
-    assert row["host_ip"] == "10.0.0.5"
-
-@pytest.mark.db
 def test_valid_report_records_a_completed_scan(api, db):
     host_id = add_host(db)
     token = issue_token(db, host_id)

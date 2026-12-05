@@ -94,7 +94,9 @@ app = FastAPI(title="RootMap Dashboard API", lifespan=lifespan)
 HOST_COLUMNS = (
     "host_id AS id, host_name AS hostname, host_ip AS ip, "
     "operating_system, os_release, subnet_mask, "
-    "collection_interval, is_active, ssh_username, ssh_port"
+    "collection_interval, is_active, ssh_username, ssh_port, "
+    "EXISTS (SELECT 1 FROM host_tokens t WHERE t.host_id = hosts.host_id "
+    "AND NOT t.is_revoked AND (t.expires_at IS NULL OR t.expires_at > now())) AS has_token"
 )
 
 # Define the login request fields
@@ -478,7 +480,6 @@ async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
 
 
 # Edit a host. A changed IP revokes the token; the new address must be granted again.
-# machine, so both are dropped and the new address must be granted again.
 @app.put("/api/hosts/{host_id}")
 async def update_host(
     host_id: int, host: HostInput
@@ -512,6 +513,9 @@ async def update_host(
 
             if current["host_ip"] != host.ip:
                 revoke_host_tokens(connection, host_id)
+                row = connection.execute(
+                    f"SELECT {HOST_COLUMNS} FROM hosts WHERE host_id = %s", (host_id,)
+                ).fetchone()
 
     except psycopg.errors.UniqueViolation as error:
         raise HTTPException(
@@ -565,6 +569,9 @@ async def update_host_status(host_id: int, host_status: HostStatusInput) -> dict
 
         if row is not None and not host_status.is_active:
             revoke_host_tokens(connection, host_id)
+            row = connection.execute(
+                f"SELECT {HOST_COLUMNS} FROM hosts WHERE host_id = %s", (host_id,)
+            ).fetchone()
 
     if row is None:
         raise HTTPException(

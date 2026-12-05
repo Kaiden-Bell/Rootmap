@@ -11,15 +11,16 @@ import "./App.css";
 //host row returned by the API
 type Host = {
   id: number;
-  hostname: string;
+  hostname: string | null;
   ip: string;
-  operating_system: string;
-  os_release: string;
+  operating_system: string | null;
+  os_release: string | null;
   subnet_mask: number | null;
   collection_interval: number;
   is_active: boolean;
   ssh_username: string | null;
   ssh_port: number;
+  has_token: boolean;
   connection_status?: "online" | "offline" | "unknown";
 };
 
@@ -501,7 +502,7 @@ function App() {
       );
       if (addedHost?.id === host.id) setAddedHost(null);
       setHostNotice(
-        `Token ${host.ssh_username ? "rotated" : "installed"} on ${host.hostname}.`,
+        `Token ${host.has_token ? "rotated" : "installed"} on ${host.hostname}.`,
       );
     } catch (error) {
       setHostError(
@@ -1545,6 +1546,7 @@ function HostsPage({
             onSetStatus={onHostStatusChange}
             onProvisionToken={onProvisionToken}
             onCollect={onCollect}
+            onRefresh={onRefresh}
           />
         ) 
         : hosts.length > 0 ? (
@@ -1563,6 +1565,7 @@ function HostsPage({
 
 // Next steps after adding a host: install the server key, then provision
 function AddedHostNotice({ host }: { host: Host }) {
+  const name = host.hostname ?? host.ip;
   const [sshKey, setSshKey] = useState<SshKey | null>(null);
 
   useEffect(() => {
@@ -1582,8 +1585,8 @@ function AddedHostNotice({ host }: { host: Host }) {
   return (
     <div className="form-message success" role="status">
       <p>
-        Added {host.hostname} as host ID <strong>{host.id}</strong>. Next, on{" "}
-        {host.hostname} as root, install the RootMap SSH key:
+        Added {name} as host ID <strong>{host.id}</strong>. Next, on{" "}
+        {name} as root, install the RootMap SSH key:
       </p>
       <code className="command">
         mkdir -p ~/.ssh && echo '{sshKey?.public_key ?? "<key printed by install_backend.sh>"}'
@@ -1731,7 +1734,7 @@ export function HostTable({
               {/* {!compact && <td>{host.os_release}</td>} */}
               {/* {!compact && <td>{host.subnet_mask ?? "—"}</td>} */}
               {/* {!compact && <td>{host.collection_interval} sec</td>} */}
-              {/* <td>
+              <td>
                 <span
                   className={`status-badge${host.is_active ? " is-active" : " is-inactive"}`}
                   role="status"
@@ -1740,7 +1743,7 @@ export function HostTable({
                   <span className="status-dot" />
                   {host.is_active ? "Active" : "Inactive"}
                 </span>
-              </td> */}
+              </td>
               {/* {!compact && <td>{host.ssh_username}</td>} */}
               {/* {!compact && <td>{host.ssh_port}</td>} */}
               {!compact &&
@@ -1761,14 +1764,14 @@ export function HostTable({
                         className="row-action"
                         type="button"
                         disabled={pendingHostId === host.id || !host.is_active}
-                        aria-label={`${host.ssh_username === null ? "Provision" : "Rotate"} token for ${host.hostname}`}
+                        aria-label={`${host.has_token ? "Rotate" : "Provision"} token for ${host.hostname}`}
                         onClick={() => onProvisionToken(host)}
                       >
                         {busyLabel(host, "token")
                           ? "Provisioning…"
-                          : host.ssh_username === null
-                            ? "Provision token"
-                            : "Rotate token"}
+                          : host.has_token
+                            ? "Rotate token"
+                            : "Provision token"}
                       </button>
                     )}
                     {onCollect && (
@@ -1776,11 +1779,14 @@ export function HostTable({
                         className="row-action"
                         type="button"
                         disabled={
-                          pendingHostId === host.id || !host.is_active || !host.ssh_username
+                          pendingHostId === host.id || !host.is_active || !host.has_token
                         }
                         aria-label={`Collect now from ${host.hostname}`}
-                        title={host.ssh_username ? undefined : "Provision a token first"}
-                        onClick={async () => {await onCollect(host); onRefresh;}}
+                        title={host.has_token ? undefined : "Provision a token first"}
+                        onClick={async () => {
+                          await onCollect(host);
+                          onRefresh?.();
+                        }}
                       >
                         {busyLabel(host, "collect") ? "Collecting…" : "Collect now"}
                       </button>

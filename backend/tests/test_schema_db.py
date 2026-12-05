@@ -53,7 +53,7 @@ def count(conn, table):
 def test_all_tables_created(db):
     rows = db.execute(
         "SELECT table_name FROM information_schema.tables"
-        " WHERE table_schema = current_schema()"
+        " WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'"
     ).fetchall()
     assert {r["table_name"] for r in rows} == EXPECTED_TABLES
 

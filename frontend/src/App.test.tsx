@@ -24,7 +24,8 @@ const webHost: Host = {
   is_active: true,
   ssh_port: 22,
   connection_status: "online",
-  ssh_username: null,
+  ssh_username: "root",
+  has_token: false,
 };
 
 const sshKey = {
@@ -144,6 +145,7 @@ describe("host management", () => {
         }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
       .mockReturnValueOnce(pendingRefresh)
       .mockResolvedValueOnce({ ok: true, json: async () => ({ message: "Host removed." }) });
     vi.stubGlobal("fetch", fetchMock);
@@ -576,6 +578,7 @@ describe("host management", () => {
         }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({ message: "Host removed." }),
@@ -622,7 +625,8 @@ describe("host management", () => {
           access_token: "admin-session",
         }),
       })
-      .mockResolvedValueOnce({ ok: true, json: async () => [webHost, dbHost] });
+      .mockResolvedValueOnce({ ok: true, json: async () => [webHost, dbHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey });
     const createObjectURL = vi.fn((_file: Blob) => "blob:rootmap-hosts");
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("URL", {
@@ -660,7 +664,7 @@ describe("host management", () => {
 
   it("prioritizes an exact hostname over matches in other host fields", async () => {
     const user = userEvent.setup();
-    const hostWithMatchingIp = { ...dbHost, ip: webHost.hostname };
+    const hostWithMatchingIp = { ...dbHost, ip: webHost.hostname ?? "" };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
@@ -669,7 +673,8 @@ describe("host management", () => {
       .mockResolvedValueOnce({
         ok: true,
         json: async () => [webHost, hostWithMatchingIp],
-      });
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
@@ -689,6 +694,7 @@ describe("host management", () => {
         json: async () => ({ username: "admin", must_change_password: false }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
       .mockResolvedValueOnce({ ok: true, json: async () => updatedHost });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
@@ -726,6 +732,7 @@ describe("host management", () => {
         }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
       .mockResolvedValueOnce({
         ok: false,
         status: 500,
@@ -815,6 +822,7 @@ describe("host management", () => {
         json: async () => ({ username: "admin", must_change_password: false }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
       .mockResolvedValueOnce({ ok: true, json: async () => provisionedHost });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
@@ -845,6 +853,7 @@ describe("host management", () => {
         json: async () => ({ username: "admin", must_change_password: false }),
       })
       .mockResolvedValueOnce({ ok: true, json: async () => [webHost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
       .mockResolvedValueOnce({
         ok: false,
         status: 400,
@@ -869,6 +878,7 @@ describe("host management", () => {
         ok: true,
         json: async () => ({ username: "admin", must_change_password: false }),
       })
+      .mockResolvedValueOnce({ ok: true, json: async () => sshKey })
       .mockResolvedValueOnce({ ok: true, json: async () => [provisionedHost] })
       .mockResolvedValueOnce({
         ok: true,
