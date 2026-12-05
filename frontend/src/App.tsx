@@ -500,8 +500,10 @@ function App() {
           currentHost.id === updatedHost.id ? updatedHost : currentHost,
         ),
       );
+      const hostLabel = host.hostname ?? host.ip;
+
       setHostNotice(
-        `Token ${host.has_token ? "rotated" : "installed"} on ${host.hostname}.`,
+        `Token ${host.has_token ? "rotated" : "installed"} on ${hostLabel}`,
       );
     } catch (error) {
       setHostError(
@@ -1691,10 +1693,14 @@ function InstallInstructionsDialog({
           )}
           {hostKey?.status === "unknown" && (
             <>
+              <InstallCommand
+                label="Host key verification command"
+                command={`ssh-keygen -lf /etc/ssh/ssh_host_${hostKey.key_type.split('-').at(-1)}_key.pub`}
+                isCopied={copiedCommand === "Host key verification command"}
+                onCopy={copyCommand}
+              />
               <p>
-                {hostLabel} presents <code>{hostKey.fingerprint}</code> ({hostKey.key_type}).
-                Compare it with <code>ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</code> on the
-                host, then trust it.
+                Expected Output: <code>{hostKey.fingerprint}</code>
               </p>
               <button
                 className="secondary-button"
@@ -1726,6 +1732,230 @@ function InstallInstructionsDialog({
           </p>
         )}
       </section>
+    </div>
+  );
+}
+
+function InstallCommand({
+  label,
+  command,
+  isCopied,
+  onCopy,
+}: {
+  label: string;
+  command: string;
+  isCopied: boolean;
+  onCopy: (label: string, command: string) => void;
+}) {
+  return (
+    <div className="install-command-row">
+      <code className="command">{command}</code>
+      <button
+        className="secondary-button install-copy-button"
+        type="button"
+        aria-label={`Copy ${label}`}
+        onClick={() => onCopy(label, command)}
+      >
+        {isCopied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
+function OutlinePage({
+  layout,
+  title,
+}: {
+  layout: "collections" | "dependency-graph";
+  title: string;
+}) {
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <h1>{title}</h1>
+        </div>
+      </div>
+      {layout === "collections" && (
+        <section className="panel outline-list-panel">
+          <div className="section-heading">
+            <h2>Collection history</h2>
+          </div>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Host</th>
+                  <th>Status</th>
+                  <th>Started</th>
+                  <th>Duration</th>
+                  <th>Result</th>
+                </tr>
+              </thead>
+            </table>
+          </div>
+          <p className="empty-state">No collection runs yet.</p>
+        </section>
+      )}
+      {layout === "dependency-graph" && (
+        <section className="panel graph-outline">
+          <div className="graph-placeholder">
+            <span className="outline-icon" aria-hidden="true">◇</span>
+            <h2>Saved dependency graph</h2>
+          </div>
+          {/* <aside className="graph-outline-sidebar">
+            <h2>Node types</h2>
+            <ul className="node-type-list">
+              <li><span className="node-dot host-node" />Host</li>
+              <li><span className="node-dot service-node" />Service</li>
+              <li><span className="node-dot database-node" />Database</li>
+              <li><span className="node-dot storage-node" />Storage</li>
+            </ul>
+            <div className="outline-divider" />
+            <h2>Selected component</h2>
+          </aside>*/}
+        </section>
+      )}
+    </>
+  );
+}
+
+// Display saved hosts in a table
+export function HostTable({
+  hosts,
+  compact = false,
+  pendingHostId = null,
+  pendingAction = null,
+  onEdit,
+  onRemove,
+  onSetStatus,
+  onProvisionToken,
+  onCollect,
+  onRefresh,
+  onInstall,
+}: {
+  hosts: Host[];
+  compact?: boolean;
+  pendingHostId?: number | null;
+  pendingAction?: HostAction | null;
+  onEdit?: (host: Host) => void;
+  onRemove?: (host: Host) => void;
+  onSetStatus?: (host: Host, isActive: boolean) => void;
+  onProvisionToken?: (host: Host) => void;
+  onCollect?: (host: Host) => void | Promise<void>;
+  onRefresh?: () => void;
+  onInstall?: (host: Host) => void;
+}) {
+  return (
+    <div className="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Hostname</th>
+            <th>IP/Subnet</th>
+            <th>Operating system</th>
+            <th>Reachable</th>
+            {!compact && <th>SSH username</th>}
+            {!compact && <th>SSH port</th>}
+            {!compact &&
+              onEdit &&
+              (onRemove || onSetStatus || onProvisionToken || onCollect || onInstall) && (
+                <th>Actions</th>
+              )}
+          </tr>
+        </thead>
+        <tbody>
+          {hosts.map((host) => {
+            const isReachable = host.connection_status === "online";
+            const connectionStatus = isReachable ? "online" : "offline";
+            const statusLabel = isReachable ? "Yes" : "No";
+
+            return (
+              <tr key={host.id}>
+                <td>{host.id}</td>
+                <td>{host.hostname}</td>
+                <td>{host.ip}/{host.subnet_mask ?? "—"}</td>
+                <td>{`${host.operating_system ?? ""} ${host.os_release ?? ""}`.trim()}</td>
+                <td>
+                  <span
+                    className={`status-badge is-${connectionStatus}`}
+                    role="status"
+                    aria-label={statusLabel}
+                  >
+                    <span className="status-dot" />
+                    {statusLabel}
+                  </span>
+                </td>
+                {!compact && <td>{host.ssh_username}</td>}
+                {!compact && <td>{host.ssh_port}</td>}
+                {!compact &&
+                  onEdit &&
+                  (onRemove || onSetStatus || onProvisionToken || onCollect || onInstall) && (
+                  <td>
+                    <select
+                      className="host-action-chip"
+                      aria-label={`Host actions for ${host.hostname}`}
+                      aria-busy={pendingHostId === host.id && pendingAction !== null}
+                      defaultValue=""
+                      disabled={pendingHostId === host.id}
+                      onChange={(event) => {
+                        const action = event.currentTarget.value;
+                        event.currentTarget.value = "";
+
+                        switch (action) {
+                          case "edit":
+                            onEdit?.(host);
+                            break;
+                          case "provision-token":
+                            onProvisionToken?.(host);
+                            break;
+                          case "collect":
+                            void Promise.resolve(onCollect?.(host)).then(() => onRefresh?.());
+                            break;
+                          case "install":
+                            onInstall?.(host);
+                            break;
+                          case "status":
+                            onSetStatus?.(host, !host.is_active);
+                            break;
+                          case "remove":
+                            onRemove?.(host);
+                            break;
+                        }
+                      }}
+                    >
+                      <option value="" disabled hidden>Actions</option>
+                      <option value="edit">Edit</option>
+                      {onInstall && <option value="install">Install</option>}
+                      {onProvisionToken && (
+                        <option value="provision-token" disabled={!host.is_active}>
+                          {host.has_token ? "Rotate token" : "Provision token"}
+                        </option>
+                      )}
+                      {onCollect && (
+                        <option
+                          value="collect"
+                          disabled={!host.is_active || !host.has_token}
+                          title={host.has_token ? undefined : "Provision a token first"}
+                        >
+                          Collect now
+                        </option>
+                      )}
+                      {onSetStatus && (
+                        <option value="status">
+                          {host.is_active ? "Deactivate" : "Reactivate"}
+                        </option>
+                      )}
+                      {onRemove && <option value="remove">Remove host</option>}
+                    </select>
+                  </td>
+                )}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }

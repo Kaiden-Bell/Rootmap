@@ -656,9 +656,9 @@ label {
   display: grid;
   justify-items: start;
   gap: 6px;
-  border-color: #1f2d3a;
+  border-color: #dce4ec;
   background: #ffffff;
-  color: #1f2d3a;
+  color: #263a4d;
 }
 
 .form-message.success p {
@@ -691,7 +691,7 @@ label {
 }
 
 .install-dialog {
-  width: min(620px, 100%);
+  width: min(1000px, 100%);
   max-height: min(80vh, 760px);
   overflow-y: auto;
   padding: 20px;
