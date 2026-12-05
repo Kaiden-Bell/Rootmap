@@ -73,6 +73,7 @@ def test_host_defaults(db):
     assert host["is_active"] is True
     assert host["ssh_port"] == 22
     assert host["collection_interval"] == 300
+    assert host["discovered"] is False
 
 def test_host_stores_system_collector_fields(db):
     host_id = add_host(db, name="hatchery", ip="192.168.220.76")
@@ -95,12 +96,21 @@ def test_subnet_mask_is_optional_but_must_be_a_valid_prefix_length(db):
             " VALUES ('10.0.0.10', 'bad', 'Ubuntu', '22.04', 200)"
         )
 
-def test_host_ssh_username_starts_empty(db):
-    """Filled in by `cli grant`; a new host has none, and there is no password column."""
+def test_host_ssh_username_defaults_to_root(db):
+    """A new host logs in as root until `cli grant` records otherwise; there is no password column."""
     host_id = add_host(db)
     host = db.execute("SELECT * FROM hosts WHERE host_id = %s", (host_id,)).fetchone()
-    assert host["ssh_username"] is None
+    assert host["ssh_username"] == "root"
     assert not [c for c in host if "password" in c]
+
+def test_host_needs_only_an_ip(db):
+    """A host seen only as a dependency target has an IP and nothing else."""
+    db.execute("INSERT INTO hosts (host_ip, discovered) VALUES ('10.0.0.50', TRUE)")
+    host = db.execute("SELECT * FROM hosts WHERE host_ip = '10.0.0.50'").fetchone()
+    assert host["host_name"] is None
+    assert host["operating_system"] is None
+    assert host["os_release"] is None
+    assert host["discovered"] is True
 
 def test_ids_auto_increment(db):
     first = add_host(db, "a", "10.0.0.1")
@@ -129,10 +139,11 @@ def test_optional_columns_accept_null(db):
     assert row == {"config_path": None, "service_port": None}
 
 def test_required_columns_reject_null(db):
+    # host_ip is the one identifying column a host cannot do without.
     with pytest.raises(psycopg.errors.NotNullViolation):
         db.execute(
-            "INSERT INTO hosts (host_ip, operating_system, os_release)"
-            " VALUES ('1.1.1.1', 'Ubuntu', '22.04')"
+            "INSERT INTO hosts (host_name, operating_system, os_release)"
+            " VALUES ('web01', 'Ubuntu', '22.04')"
         )
 
 def test_username_must_be_unique(db):
@@ -221,7 +232,7 @@ def test_with_block_rolls_back_on_error(db):
     assert count(db, "hosts") == 0
 
 def test_with_block_commits_on_success(db):
-    
+
     with get_connection() as conn:
         add_host(conn)
 

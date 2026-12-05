@@ -400,9 +400,9 @@ async def list_hosts() -> list[dict[str, int | str | bool | None]]:
 @app.post("/reports", status_code=status.HTTP_201_CREATED, response_model=ReportCreated)
 def create_report(report: SystemReport, client: ClientIdentity = Depends(get_current_client),
 ) -> ReportCreated:
-    print("\n================ RECEIVED POST DATA ================")
-    print(report.model_dump_json(indent=2))
-    print("====================================================\n")
+    # print("\n================ RECEIVED POST DATA ================")
+    # print(report.model_dump_json(indent=2))
+    # print("====================================================\n")
     host = report.host
     physical = [a for a in host.ip_addresses if not a.virtual]
     prefix = physical[0].prefix if physical else None
@@ -477,7 +477,7 @@ async def create_host(host: HostInput) -> dict[str, int | str | bool | None]:
     return (await hosts_with_connectivity([dict(row)]))[0]
 
 
-# Edit a host. A changed IP means the token and SSH user belong to the old
+# Edit a host. A changed IP revokes the token; the new address must be granted again.
 # machine, so both are dropped and the new address must be granted again.
 @app.put("/api/hosts/{host_id}")
 async def update_host(
@@ -512,10 +512,7 @@ async def update_host(
 
             if current["host_ip"] != host.ip:
                 revoke_host_tokens(connection, host_id)
-                connection.execute(
-                    "UPDATE hosts SET ssh_username = NULL WHERE host_id = %s",
-                    (host_id,),
-                )
+
     except psycopg.errors.UniqueViolation as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

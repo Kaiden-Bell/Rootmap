@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 
 import paramiko
 
+from backend.tests.test_provision import server_key
 from src.auth import ssh_keys
 from src.auth.auth import issue_token, revoke_other_tokens
 
@@ -171,6 +172,14 @@ def _host_for_provisioning(connection, host_id: int) -> dict:
         raise ProvisionError(f"Host {host_id} does not exist or is inactive.")
     return row
 
+def _has_active_token(connection, host_id: int) -> bool:
+    """True if the host has a token that is neither revoked nor expired."""
+    return connection.execute(
+        "SELECT EXISTS (SELECT 1 FROM host_tokens WHERE host_id = %s AND NOT is_revoked "
+        "AND (expires_at IS NULL OR expires_at > now())) AS active",
+        (host_id,),
+    ).fetchone()["active"]
+
 def _server_key_target(connection, host_id: int, server_key: paramiko.PKey | None, not_set_up_message: str) -> tuple[dict, SSHTarget]:
     """The host row, and a login as its recorded SSH user with the server key."""
     host = _host_for_provisioning(connection, host_id)
@@ -187,15 +196,8 @@ def provision_host(connection, host_id: int, *, ssh_user: str = "root", spec: In
     """
     # 1. The host must exist, be active, and not have a token already.
     host = _host_for_provisioning(connection, host_id)
-    active = connection.execute(
-        "SELECT count(*) AS n FROM host_tokens "
-        "WHERE host_id = %s AND NOT is_revoked "
-        "AND (expires_at IS NULL OR expires_at > now())",
-        (host_id,),
-    ).fetchone()["n"]
-
-    if active: raise ProvisionError(f"Host {host_id} already has an active token. Use rotate instead.")
-
+    if _has_active_token(connection, host_id):
+        raise ProvisionError(f"Host {host_id} already has an active token. Use rotate instead.")
     target = SSHTarget(host["host_ip"], host["ssh_port"], ssh_user, pkey=_load_server_key(server_key))
     try:
         # 2. Connect with the RootMap key.
@@ -246,11 +248,11 @@ def provision_or_rotate(connection, host_id: int, *, spec: InstallSpec = Install
     A host that was never set up gets a grant as root; one that was already set
     up gets a rotate.
     """
-    if _host_for_provisioning(connection, host_id)["ssh_username"]:
+    if _has_active_token(connection, host_id):
         rotate_host_token(connection, host_id, spec=spec, server_key=server_key)
     else:
         provision_host(connection, host_id, spec=spec, server_key=server_key)
-
+        
 def _head_url(client: paramiko.SSHClient) -> str:
     """The API URL the host should report to: ROOTMAP_PUBLIC_URL if set, otherwise
     this server's address on the SSH connection plus the API port."""

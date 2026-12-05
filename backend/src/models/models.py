@@ -3,6 +3,10 @@
 The report model covers the parts of the client's ``collector.py`` output that the
 backend uses.
 """
+import ipaddress
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, computed_field, field_validator
+
+Str255 = Annotated[str, StringConstraints(max_length=255)]   # matches VARCHAR(255) columns
 
 import hashlib
 from typing import Annotated, Literal
@@ -23,6 +27,14 @@ class IpAddress(BaseModel):
     ip: str
     prefix: CidrPrefix
     virtual: bool = False
+
+    @field_validator("ip")
+    @classmethod
+    def _valid_ip(cls, value: str) -> str:
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            raise ValueError("not a valid IP address") from None
 
 
 class HostsFileEntry(BaseModel):
@@ -47,6 +59,16 @@ class HostInfo(BaseModel):
     ips: list[str] = []
     hosts_file: list[HostsFileEntry] = []
 
+    def prefix_for(self, ip: str) -> int | None:
+        """CIDR prefix of this host's address `ip`, or None if it isn't one of them."""
+        try:
+            wanted = ipaddress.ip_address(ip)
+        except ValueError:
+            return None
+        for address in self.ip_addresses:
+            if ipaddress.ip_address(address.ip) == wanted:
+                return address.prefix
+        return None
 
 class ListeningSocket(BaseModel):
     model_config = ConfigDict(extra="ignore")

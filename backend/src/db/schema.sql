@@ -29,15 +29,6 @@ CREATE TABLE IF NOT EXISTS hosts (
     discovered          BOOLEAN      NOT NULL DEFAULT FALSE, -- TRUE: only ever seen as a dependency target
     last_seen_at        TIMESTAMPTZ                          -- last report received from this host
 );
-
--- Bring older databases up to date (no-ops on a fresh one)
-ALTER TABLE hosts ADD COLUMN IF NOT EXISTS operating_system VARCHAR(255);
-ALTER TABLE hosts ADD COLUMN IF NOT EXISTS os_release VARCHAR(255);
-ALTER TABLE hosts ADD COLUMN IF NOT EXISTS subnet_mask INTEGER CHECK (subnet_mask BETWEEN 0 AND 128);
-ALTER TABLE hosts ADD COLUMN IF NOT EXISTS ssh_username VARCHAR(32);
-ALTER TABLE hosts ADD COLUMN IF NOT EXISTS discovered BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE hosts ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
-
 -- Every address a host owns, refreshed from each report. Lets an IP seen in a connection or a
 -- config (which may be a second NIC, not hosts.host_ip) resolve to the right host.
 CREATE TABLE IF NOT EXISTS host_addresses (
@@ -72,10 +63,6 @@ CREATE TABLE IF NOT EXISTS scans (
     errors         JSONB                   -- the collector's non-fatal errors, as a JSON array
 );
 
-ALTER TABLE scans ADD COLUMN IF NOT EXISTS script_version VARCHAR(64);
-ALTER TABLE scans ADD COLUMN IF NOT EXISTS collected_at TIMESTAMPTZ;
-ALTER TABLE scans ADD COLUMN IF NOT EXISTS errors JSONB;
-
 -- NODES. service_type: 'systemd' (a unit file), 'listener' (a socket seen in `ss`),
 -- 'config' (named by a service config such as nginx), 'unknown' (a target port nobody has
 -- reported on yet; replaced in place once that host's own report arrives).
@@ -93,13 +80,6 @@ CREATE TABLE IF NOT EXISTS services (
     last_seen_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
     last_scan_id  INTEGER REFERENCES scans (scan_id) ON DELETE SET NULL
 );
-
-ALTER TABLE services ADD COLUMN IF NOT EXISTS process_name VARCHAR(255);
-ALTER TABLE services ADD COLUMN IF NOT EXISTS bind_address VARCHAR(45);
-ALTER TABLE services ADD COLUMN IF NOT EXISTS description TEXT;
-ALTER TABLE services ADD COLUMN IF NOT EXISTS first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now();
-ALTER TABLE services ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now();
-ALTER TABLE services ADD COLUMN IF NOT EXISTS last_scan_id INTEGER REFERENCES scans (scan_id) ON DELETE SET NULL;
 
 -- EDGES. A dependency is "source needs target". The target is normally a service
 -- (target_service_id). When the collector only had a hostname we cannot resolve yet, the edge is
@@ -125,23 +105,6 @@ CREATE TABLE IF NOT EXISTS dependencies (
         CHECK (source_service_id <> target_service_id)
 );
 
-ALTER TABLE dependencies ALTER COLUMN target_service_id DROP NOT NULL;
-ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS target_host VARCHAR(255);
-ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS target_port INTEGER;
-ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS kind VARCHAR(32);
-ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS protocol VARCHAR(32);
-ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS observed BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS configured BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now();
-ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now();
-ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS last_scan_id INTEGER REFERENCES scans (scan_id) ON DELETE SET NULL;
-ALTER TABLE dependencies DROP CONSTRAINT IF EXISTS dependencies_target_present;
-ALTER TABLE dependencies ADD CONSTRAINT dependencies_target_present
-    CHECK (target_service_id IS NOT NULL OR (target_host IS NOT NULL AND target_port IS NOT NULL));
-ALTER TABLE dependencies DROP CONSTRAINT IF EXISTS dependencies_no_self_loop;
-ALTER TABLE dependencies ADD CONSTRAINT dependencies_no_self_loop
-    CHECK (source_service_id <> target_service_id);
-
 -- PROOF. One row per observation: a line in a config, an environment variable, an
 -- ExecStart argument, or a live socket. raw_data is the collector's own (already redacted)
 -- evidence row as JSON text, so the original can always be read back.
@@ -157,9 +120,6 @@ CREATE TABLE IF NOT EXISTS evidence (
     raw_data          TEXT,
     collected_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
-ALTER TABLE evidence ADD COLUMN IF NOT EXISTS source_line INTEGER;
-ALTER TABLE evidence ADD COLUMN IF NOT EXISTS observation_count INTEGER NOT NULL DEFAULT 1;
 
 -- Junction tables
 
