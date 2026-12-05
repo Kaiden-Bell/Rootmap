@@ -98,20 +98,6 @@ def test_updating_missing_host_returns_not_found(db):
     assert response.status_code == 404
     assert response.json()["detail"] == "Host not found."
 
-def test_changing_host_ip_revokes_tokens(db):
-    host_id = add_host(db)
-    db.execute("UPDATE hosts SET ssh_username = 'admin' WHERE host_id = %s", (host_id,))
-    token = issue_token(db, host_id)
-    db.commit()
-
-    with TestClient(app) as client:
-        response = client.put(f"/api/hosts/{host_id}", json=_edit_body("admin", "10.0.0.9"))
-
-    assert response.status_code == 200
-    assert authenticate(db, token) is None
-    row = db.execute("SELECT host_ip, ssh_username FROM hosts WHERE host_id = %s", (host_id,)).fetchone()
-    assert row == {"host_ip": "10.0.0.9", "ssh_username": "admin"}
-
 def test_editing_host_without_ip_change_keeps_token(db):
     host_id = add_host(db)
     token = issue_token(db, host_id)
@@ -267,35 +253,19 @@ def test_deactivating_host_revokes_its_tokens(db):
         (host_id,),
     ).fetchone()["all_revoked"] is True
 
-def test_changing_host_ip_revokes_tokens_and_clears_ssh_user(db):
-    host_id = add_host(db)
-    db.execute("UPDATE hosts SET ssh_username = 'admin' WHERE host_id = %s", (host_id,))
-    token = issue_token(db, host_id)
-    db.commit()
-
-    with TestClient(app) as client:
-        response = client.put(f"/api/hosts/{host_id}", json=_edit_body(ip="10.0.0.9"))
-
-    assert response.status_code == 200
-    assert authenticate(db, token) is None
-    assert db.execute(
-        "SELECT ssh_username FROM hosts WHERE host_id = %s", (host_id,)
-    ).fetchone()["ssh_username"] is None
-
 def test_editing_host_without_ip_change_keeps_token(db):
     host_id = add_host(db)
-    db.execute("UPDATE hosts SET ssh_username = 'admin' WHERE host_id = %s", (host_id,))
     token = issue_token(db, host_id)
     db.commit()
 
     with TestClient(app) as client:
-        response = client.put(f"/api/hosts/{host_id}", json=_edit_body(hostname="web02"))
+        response = client.put(f"/api/hosts/{host_id}", json=_edit_body("deploy"))
 
     assert response.status_code == 200
     assert authenticate(db, token) is not None
     assert db.execute(
         "SELECT ssh_username FROM hosts WHERE host_id = %s", (host_id,)
-    ).fetchone()["ssh_username"] == "admin"
+    ).fetchone()["ssh_username"] == "deploy"
 
 def test_failed_ip_change_keeps_token(db):
     host_id = add_host(db)

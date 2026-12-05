@@ -182,7 +182,7 @@ def _has_active_token(connection, host_id: int) -> bool:
 def _server_key_target(connection, host_id: int, server_key: paramiko.PKey | None, not_set_up_message: str) -> tuple[dict, SSHTarget]:
     """The host row, and a login as its recorded SSH user with the server key."""
     host = _host_for_provisioning(connection, host_id)
-    if not host["ssh_username"]:
+    if not _has_active_token(connection, host_id):
         raise ProvisionError(not_set_up_message)
     target = SSHTarget(host["host_ip"], host["ssh_port"], host["ssh_username"],
                        pkey=_load_server_key(server_key))
