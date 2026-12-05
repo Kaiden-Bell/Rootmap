@@ -35,7 +35,6 @@ from dataclasses import dataclass, field
 
 import paramiko
 
-from backend.tests.test_provision import server_key
 from src.auth import ssh_keys
 from src.auth.auth import issue_token, revoke_other_tokens
 
@@ -252,7 +251,7 @@ def provision_or_rotate(connection, host_id: int, *, spec: InstallSpec = Install
         rotate_host_token(connection, host_id, spec=spec, server_key=server_key)
     else:
         provision_host(connection, host_id, spec=spec, server_key=server_key)
-        
+
 def _head_url(client: paramiko.SSHClient) -> str:
     """The API URL the host should report to: ROOTMAP_PUBLIC_URL if set, otherwise
     this server's address on the SSH connection plus the API port."""
