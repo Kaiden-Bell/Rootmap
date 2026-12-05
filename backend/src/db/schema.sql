@@ -181,6 +181,8 @@ CREATE INDEX IF NOT EXISTS idx_host_tokens_host_id       ON host_tokens (host_id
 CREATE INDEX IF NOT EXISTS idx_users_role_name           ON users (role_name);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id     ON user_sessions (user_id);
 CREATE INDEX IF NOT EXISTS idx_host_addresses_host_id    ON host_addresses (host_id);
+CREATE INDEX IF NOT EXISTS idx_services_last_scan_id     ON services (last_scan_id);
+CREATE INDEX IF NOT EXISTS idx_dependencies_last_scan_id ON dependencies (last_scan_id);
 
 -- Graph indexes. These double as the upsert keys the report ingest relies on.
 
