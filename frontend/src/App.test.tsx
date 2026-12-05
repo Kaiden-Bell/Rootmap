@@ -1213,32 +1213,46 @@ describe("host management", () => {
     expect(screen.getByRole("option", { name: "Provision token" })).toBeTruthy();
   });
 
-  it("collects from a provisioned host and shows the scan", async () => {
+  it("collects from a provisioned host and reloads hosts and services", async () => {
     const user = userEvent.setup();
     const provisionedHost = { ...webHost, has_token: true };
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ username: "admin", must_change_password: false }),
-      })
-      .mockResolvedValueOnce({ ok: true, json: async () => [provisionedHost] })
-      .mockResolvedValueOnce(servicesResponse)
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ scan_id: 12, message: "Report accepted (scan 12)." }),
-      })
-      .mockResolvedValueOnce({ ok: true, json: async () => [provisionedHost] });
+    let collected = false;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/login") {
+        return {
+          ok: true,
+          json: async () => ({ username: "admin", must_change_password: false }),
+        };
+      }
+      if (url === "/api/hosts") return { ok: true, json: async () => [provisionedHost] };
+      if (url === "/api/hosts/1/collect" && init?.method === "POST") {
+        collected = true;
+        return {
+          ok: true,
+          json: async () => ({ scan_id: 12, message: "Report accepted (scan 12)." }),
+        };
+      }
+      if (url === "/api/services") {
+        return { ok: true, json: async () => (collected ? [webAppService] : []) };
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
     await openHosts(user);
     await screen.findByText("web-01");
+    expect(await screen.findByText(/No services collected yet/)).toBeTruthy();
     await chooseHostAction(user, "web-01", "collect");
 
     expect(await screen.findByText("Collected web-01 (scan 12).")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "web_app" })).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledWith("/api/hosts/1/collect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
     });
+    const requests = fetchMock.mock.calls.map(([url]) => url);
+    expect(requests.filter((url) => url === "/api/hosts")).toHaveLength(2);
+    expect(requests.filter((url) => url === "/api/services")).toHaveLength(2);
   });
 });

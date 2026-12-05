@@ -1352,7 +1352,7 @@ function HostsPage({
   onRemoveHost: (host: Host) => void;
   onHostStatusChange: (host: Host, isActive: boolean) => void;
   onProvisionToken: (host: Host) => void;
-  onCollect: (host: Host) => void;
+  onCollect: (host: Host) => void | Promise<void>;
   onInstallHost: (host: Host) => void;
   onStartAdd: () => void;
 }) {
@@ -1390,6 +1390,12 @@ function HostsPage({
     setIsLoadingServices(true);
     setServicesError(null);
     setServicesReload((count) => count + 1);
+  }
+
+  // A collection can add services and dependencies, so reload them as soon as it finishes
+  async function collectAndRefreshServices(host: Host) {
+    await onCollect(host);
+    refreshServices();
   }
 
   if (isAddingHost || isEditing) {
@@ -1542,7 +1548,7 @@ function HostsPage({
             onRemove={onRemoveHost}
             onSetStatus={onHostStatusChange}
             onProvisionToken={onProvisionToken}
-            onCollect={onCollect}
+            onCollect={collectAndRefreshServices}
             onRefresh={onRefresh}
             onInstall={onInstallHost}
           />
