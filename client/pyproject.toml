@@ -7,9 +7,7 @@ authors = [
     { name = "Kaiden Bell", email = "kaidenbell@unr.edu" }
 ]
 requires-python = ">=3.12"
-dependencies = [
-    "httpx>=0.28.1",
-]
+dependencies = []
 
 [project.scripts]
 rootmap-client = "rootmap_client:main"
