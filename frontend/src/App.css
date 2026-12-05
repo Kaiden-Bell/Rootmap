@@ -466,9 +466,9 @@ label {
 }
 
 .form-message.success {
-  border-color: #bfd8f1;
-  background: #edf5fd;
-  color: #1d5e9f;
+  border-color: #1f2d3a;
+  background: #ffffff;
+  color: #1f2d3a;
 }
 
 .user-management-panel {
@@ -656,9 +656,9 @@ label {
   display: grid;
   justify-items: start;
   gap: 6px;
-  border-color: #bfd8f1;
-  background: #edf5fd;
-  color: #1d5e9f;
+  border-color: #1f2d3a;
+  background: #ffffff;
+  color: #1f2d3a;
 }
 
 .form-message.success p {
@@ -668,7 +668,7 @@ label {
 .form-message .command {
   padding: 6px 8px;
   border-radius: 4px;
-  background: #fff;
+  background: #f8f8f8;
   color: #1f2d3a;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   overflow-wrap: anywhere;

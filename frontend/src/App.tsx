@@ -28,6 +28,12 @@ type SshKey = {
   path: string;
 };
 
+type HostKeyInfo = {
+  status: "trusted" | "unknown" | "changed";
+  fingerprint: string;
+  key_type: string;
+};
+
 type CollectResult = {
   scan_id: number | null;
   message: string;
@@ -713,6 +719,7 @@ function App() {
           {installingHost && (
             <InstallInstructionsDialog
               host={installingHost}
+              accessToken={accessToken}
               onClose={() => setInstallingHost(null)}
             />
           )}
@@ -1510,19 +1517,44 @@ function CloseIcon() {
     </svg>
   );
 }
+// Fallback for pages served over plain HTTP, where navigator.clipboard is unavailable
+function copyWithSelection(text: string): boolean {
+  const previouslyFocused = document.activeElement as HTMLElement | null;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+    previouslyFocused?.focus();
+  }
+}
 
 function InstallInstructionsDialog({
   host,
+  accessToken,
   onClose,
 }: {
   host: Host;
+  accessToken: string;
   onClose: () => void;
 }) {
   const [sshKey, setSshKey] = useState<SshKey | null>(null);
   const [sshKeyError, setSshKeyError] = useState<string | null>(null);
+  const [hostKey, setHostKey] = useState<HostKeyInfo | null>(null);
+  const [hostKeyError, setHostKeyError] = useState<string | null>(null);
+  const [isTrusting, setIsTrusting] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const hostLabel = host.hostname ?? host.ip;
 
   useEffect(() => {
     let isCurrent = true;
@@ -1533,9 +1565,7 @@ function InstallInstructionsDialog({
       })
       .catch((error: unknown) => {
         if (isCurrent) {
-          setSshKeyError(
-            requestErrorMessage(error, "Unable to load the RootMap SSH key."),
-          );
+          setSshKeyError(requestErrorMessage(error, "Unable to load the RootMap SSH key."));
         }
       });
     return () => {
@@ -1543,25 +1573,64 @@ function InstallInstructionsDialog({
     };
   }, []);
 
+  useEffect(() => {
+    let isCurrent = true;
+    apiRequest<HostKeyInfo>(`/hosts/${host.id}/host-key`)
+      .then((info) => {
+        if (isCurrent) setHostKey(info);
+      })
+      .catch((error: unknown) => {
+        if (isCurrent) {
+          setHostKeyError(requestErrorMessage(error, "Unable to read the host key."));
+        }
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [host.id]);
+
+  async function trustHost() {
+    if (!hostKey) return;
+    setIsTrusting(true);
+    setHostKeyError(null);
+    try {
+      const trusted = await apiRequest<HostKeyInfo>(`/hosts/${host.id}/host-key`, {
+        method: "POST",
+        body: { fingerprint: hostKey.fingerprint },
+        accessToken,
+      });
+      setHostKey(trusted);
+    } catch (error) {
+      setHostKeyError(requestErrorMessage(error, "Unable to trust the host key."));
+    } finally {
+      setIsTrusting(false);
+    }
+  }
+
   async function copyCommand(label: string, command: string) {
     setCopyError(null);
     setCopiedCommand(null);
+
+    let copied = false;
     try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("Clipboard access is unavailable.");
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(command);
+        copied = true;
       }
-      await navigator.clipboard.writeText(command);
-      setCopiedCommand(label);
     } catch {
-      setCopyError(`Unable to copy the ${label.toLowerCase()}. Select and copy it manually.`);
+      // permission denied or insecure context: fall through to the fallback
+    }
+    if (!copied) copied = copyWithSelection(command);
+
+    if (copied) {
+      setCopiedCommand(label);
+    } else {
+      setCopyError(`Unable to copy the ${label}. Select and copy it manually.`);
     }
   }
 
   const keyInstallCommand = sshKey
     ? `mkdir -p ~/.ssh && echo '${sshKey.public_key}' >> ~/.ssh/authorized_keys`
-    : null;
-  const sshTestCommand = sshKey
-    ? `ssh -i ${sshKey.path} root@${host.ip} true`
     : null;
 
   return (
@@ -1583,7 +1652,7 @@ function InstallInstructionsDialog({
       >
         <div className="install-dialog-heading">
           <div>
-            <h2 id="install-dialog-title">Install {host.hostname}</h2>
+            <h2 id="install-dialog-title">Install {hostLabel}</h2>
             <p>Host ID {host.id}</p>
           </div>
           <button
@@ -1597,21 +1666,12 @@ function InstallInstructionsDialog({
           </button>
         </div>
         <div className="form-message success">
-          <p>As root on {host.hostname}, add the RootMap SSH key:</p>
+          <p>1. As root on {hostLabel}, add the RootMap SSH key:</p>
           {keyInstallCommand && (
             <InstallCommand
               label="SSH key command"
               command={keyInstallCommand}
               isCopied={copiedCommand === "SSH key command"}
-              onCopy={copyCommand}
-            />
-          )}
-          <p>Then on the head node, test SSH access to {host.hostname}:</p>
-          {sshTestCommand && (
-            <InstallCommand
-              label="SSH test command"
-              command={sshTestCommand}
-              isCopied={copiedCommand === "SSH test command"}
               onCopy={copyCommand}
             />
           )}
@@ -1622,7 +1682,42 @@ function InstallInstructionsDialog({
           ) : !sshKey ? (
             <p role="status">Loading the RootMap SSH key…</p>
           ) : null}
-          <p>Afterward, click <strong>Provision token</strong>, then <strong>Collect now</strong>.</p>
+
+          <p>2. Confirm the host key of {hostLabel}:</p>
+          {hostKey?.status === "trusted" && (
+            <p role="status">
+              Host key trusted ({hostKey.key_type} {hostKey.fingerprint}).
+            </p>
+          )}
+          {hostKey?.status === "unknown" && (
+            <>
+              <p>
+                {hostLabel} presents <code>{hostKey.fingerprint}</code> ({hostKey.key_type}).
+                Compare it with <code>ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</code> on the
+                host, then trust it.
+              </p>
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={isTrusting}
+                onClick={() => void trustHost()}
+              >
+                {isTrusting ? "Trusting…" : "Trust this host"}
+              </button>
+            </>
+          )}
+          {hostKey?.status === "changed" && (
+            <p className="install-instructions-error" role="alert">
+              A different host key is already saved for {hostLabel}. If the host was
+              reinstalled, remove the old entry and try again; otherwise do not continue.
+            </p>
+          )}
+          {!hostKey && !hostKeyError && <p role="status">Checking the host key…</p>}
+          {hostKeyError && (
+            <p className="install-instructions-error" role="alert">{hostKeyError}</p>
+          )}
+
+          <p>3. Click <strong>Provision token</strong>, then <strong>Collect now</strong>.</p>
         </div>
         {copyError && <p className="form-message error" role="alert">{copyError}</p>}
         {copiedCommand && (
@@ -1631,230 +1726,6 @@ function InstallInstructionsDialog({
           </p>
         )}
       </section>
-    </div>
-  );
-}
-
-function InstallCommand({
-  label,
-  command,
-  isCopied,
-  onCopy,
-}: {
-  label: string;
-  command: string;
-  isCopied: boolean;
-  onCopy: (label: string, command: string) => void;
-}) {
-  return (
-    <div className="install-command-row">
-      <code className="command">{command}</code>
-      <button
-        className="secondary-button install-copy-button"
-        type="button"
-        aria-label={`Copy ${label}`}
-        onClick={() => onCopy(label, command)}
-      >
-        {isCopied ? "Copied" : "Copy"}
-      </button>
-    </div>
-  );
-}
-
-function OutlinePage({
-  layout,
-  title,
-}: {
-  layout: "collections" | "dependency-graph";
-  title: string;
-}) {
-  return (
-    <>
-      <div className="page-heading">
-        <div>
-          <h1>{title}</h1>
-        </div>
-      </div>
-      {layout === "collections" && (
-        <section className="panel outline-list-panel">
-          <div className="section-heading">
-            <h2>Collection history</h2>
-          </div>
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Host</th>
-                  <th>Status</th>
-                  <th>Started</th>
-                  <th>Duration</th>
-                  <th>Result</th>
-                </tr>
-              </thead>
-            </table>
-          </div>
-          <p className="empty-state">No collection runs yet.</p>
-        </section>
-      )}
-      {layout === "dependency-graph" && (
-        <section className="panel graph-outline">
-          <div className="graph-placeholder">
-            <span className="outline-icon" aria-hidden="true">◇</span>
-            <h2>Saved dependency graph</h2>
-          </div>
-          {/* <aside className="graph-outline-sidebar">
-            <h2>Node types</h2>
-            <ul className="node-type-list">
-              <li><span className="node-dot host-node" />Host</li>
-              <li><span className="node-dot service-node" />Service</li>
-              <li><span className="node-dot database-node" />Database</li>
-              <li><span className="node-dot storage-node" />Storage</li>
-            </ul>
-            <div className="outline-divider" />
-            <h2>Selected component</h2>
-          </aside>*/}
-        </section>
-      )}
-    </>
-  );
-}
-
-// Display saved hosts in a table
-export function HostTable({
-  hosts,
-  compact = false,
-  pendingHostId = null,
-  pendingAction = null,
-  onEdit,
-  onRemove,
-  onSetStatus,
-  onProvisionToken,
-  onCollect,
-  onRefresh,
-  onInstall,
-}: {
-  hosts: Host[];
-  compact?: boolean;
-  pendingHostId?: number | null;
-  pendingAction?: HostAction | null;
-  onEdit?: (host: Host) => void;
-  onRemove?: (host: Host) => void;
-  onSetStatus?: (host: Host, isActive: boolean) => void;
-  onProvisionToken?: (host: Host) => void;
-  onCollect?: (host: Host) => void | Promise<void>;
-  onRefresh?: () => void;
-  onInstall?: (host: Host) => void;
-}) {
-  return (
-    <div className="table-scroll">
-      <table>
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>Hostname</th>
-            <th>IP/Subnet</th>
-            <th>Operating system</th>
-            <th>Reachable</th>
-            {!compact && <th>SSH username</th>}
-            {!compact && <th>SSH port</th>}
-            {!compact &&
-              onEdit &&
-              (onRemove || onSetStatus || onProvisionToken || onCollect || onInstall) && (
-                <th>Actions</th>
-              )}
-          </tr>
-        </thead>
-        <tbody>
-          {hosts.map((host) => {
-            const isReachable = host.connection_status === "online";
-            const connectionStatus = isReachable ? "online" : "offline";
-            const statusLabel = isReachable ? "Yes" : "No";
-
-            return (
-              <tr key={host.id}>
-                <td>{host.id}</td>
-                <td>{host.hostname}</td>
-                <td>{host.ip}/{host.subnet_mask ?? "—"}</td>
-                <td>{`${host.operating_system ?? ""} ${host.os_release ?? ""}`.trim()}</td>
-                <td>
-                  <span
-                    className={`status-badge is-${connectionStatus}`}
-                    role="status"
-                    aria-label={statusLabel}
-                  >
-                    <span className="status-dot" />
-                    {statusLabel}
-                  </span>
-                </td>
-                {!compact && <td>{host.ssh_username}</td>}
-                {!compact && <td>{host.ssh_port}</td>}
-                {!compact &&
-                  onEdit &&
-                  (onRemove || onSetStatus || onProvisionToken || onCollect || onInstall) && (
-                  <td>
-                    <select
-                      className="host-action-chip"
-                      aria-label={`Host actions for ${host.hostname}`}
-                      aria-busy={pendingHostId === host.id && pendingAction !== null}
-                      defaultValue=""
-                      disabled={pendingHostId === host.id}
-                      onChange={(event) => {
-                        const action = event.currentTarget.value;
-                        event.currentTarget.value = "";
-
-                        switch (action) {
-                          case "edit":
-                            onEdit?.(host);
-                            break;
-                          case "provision-token":
-                            onProvisionToken?.(host);
-                            break;
-                          case "collect":
-                            void Promise.resolve(onCollect?.(host)).then(() => onRefresh?.());
-                            break;
-                          case "install":
-                            onInstall?.(host);
-                            break;
-                          case "status":
-                            onSetStatus?.(host, !host.is_active);
-                            break;
-                          case "remove":
-                            onRemove?.(host);
-                            break;
-                        }
-                      }}
-                    >
-                      <option value="" disabled hidden>Actions</option>
-                      <option value="edit">Edit</option>
-                      {onInstall && <option value="install">Install</option>}
-                      {onProvisionToken && (
-                        <option value="provision-token" disabled={!host.is_active}>
-                          {host.has_token ? "Rotate token" : "Provision token"}
-                        </option>
-                      )}
-                      {onCollect && (
-                        <option
-                          value="collect"
-                          disabled={!host.is_active || !host.has_token}
-                          title={host.has_token ? undefined : "Provision a token first"}
-                        >
-                          Collect now
-                        </option>
-                      )}
-                      {onSetStatus && (
-                        <option value="status">
-                          {host.is_active ? "Deactivate" : "Reactivate"}
-                        </option>
-                      )}
-                      {onRemove && <option value="remove">Remove host</option>}
-                    </select>
-                  </td>
-                )}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
     </div>
   );
 }

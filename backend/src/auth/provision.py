@@ -31,6 +31,10 @@ import hashlib
 import os
 import re
 import shlex
+import base64
+import hmac
+import socket
+from pathlib import Path
 from dataclasses import dataclass, field
 
 import paramiko
@@ -79,10 +83,87 @@ def _validate_path(path: str) -> str:
 def _token_dir(spec: InstallSpec) -> str:
     return _validate_path(spec.token_path).rsplit("/", 1)[0] or "/"
 
+def known_hosts_path() -> Path:
+    """RootMap's own known_hosts: the hosts an admin trusted from the dashboard."""
+    configured = os.environ.get("ROOTMAP_KNOWN_HOSTS")
+    return Path(configured) if configured else ssh_keys.server_key_path().parent / "known_hosts"
+
+def _known_hosts_name(host: str, port: int) -> str:
+    return host if port == 22 else f"[{host}]:{port}"
+
+def _fingerprint(key: paramiko.PKey) -> str:
+    digest = hashlib.sha256(key.asbytes()).digest()
+    return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+
+def _load_known_hosts() -> paramiko.HostKeys:
+    keys = paramiko.HostKeys()
+    for path in (Path.home() / ".ssh" / "known_hosts", known_hosts_path()):
+        if path.exists():
+            keys.load(str(path))
+    return keys
+
+def fetch_host_key(host: str, port: int) -> paramiko.PKey:
+    """The key the host offers, read without logging in. Nothing is trusted here."""
+    try:
+        sock = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT_SECONDS)
+    except OSError as exc:
+        raise ProvisionError(f"Could not reach {host}:{port}: {exc}") from None
+    transport = paramiko.Transport(sock)
+    try:
+        transport.start_client(timeout=CONNECT_TIMEOUT_SECONDS)
+        return transport.get_remote_server_key()
+    except paramiko.SSHException as exc:
+        raise ProvisionError(f"SSH handshake with {host} failed: {exc}") from None
+    finally:
+        transport.close()
+
+def _classify(key: paramiko.PKey, host: str, port: int) -> str:
+    """trusted: same key saved. changed: a different key is saved. unknown: none saved."""
+    known = _load_known_hosts().lookup(_known_hosts_name(host, port))
+    saved = known.get(key.get_name()) if known else None
+    if saved is None:
+        return "unknown"
+    return "trusted" if saved.asbytes() == key.asbytes() else "changed"
+
+def host_key_status(host: str, port: int) -> dict[str, str]:
+    key = fetch_host_key(host, port)
+    return {
+        "status": _classify(key, host, port),
+        "fingerprint": _fingerprint(key),
+        "key_type": key.get_name(),
+    }
+
+def trust_host_key(host: str, port: int, expected_fingerprint: str) -> dict[str, str]:
+    """Save the host's key, but only if it is still the one the admin was shown."""
+    key = fetch_host_key(host, port)
+    fingerprint = _fingerprint(key)
+    if not hmac.compare_digest(fingerprint, expected_fingerprint):
+        raise ProvisionError(
+            "The host key changed since it was displayed. Review the new fingerprint and try again."
+        )
+    status = _classify(key, host, port)
+    if status == "changed":
+        raise ProvisionError(
+            f"A different key is already saved for {host}. If the host was reinstalled, "
+            f"remove the old entry (ssh-keygen -R {host} -f {known_hosts_path()}) and try again."
+        )
+    if status == "unknown":
+        path = known_hosts_path()
+        keys = paramiko.HostKeys()
+        if path.exists():
+            keys.load(str(path))
+        keys.add(_known_hosts_name(host, port), key.get_name(), key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        keys.save(str(path))
+        path.chmod(0o600)
+    return {"status": "trusted", "fingerprint": fingerprint, "key_type": key.get_name()}
+
 def _connect(target: SSHTarget) -> paramiko.SSHClient:
     """Log in with the RootMap key only. Rejects unknown or changed host keys."""
     client = paramiko.SSHClient()
     client.load_system_host_keys()
+    if known_hosts_path().exists():
+        client.load_host_keys(str(known_hosts_path()))
     client.set_missing_host_key_policy(paramiko.RejectPolicy())
 
     try:
@@ -102,12 +183,20 @@ def _connect(target: SSHTarget) -> paramiko.SSHClient:
             f"SSH login as {target.user}@{target.host} was rejected. Add the RootMap "
             f"public key to {target.user}'s ~/.ssh/authorized_keys on the host."
         ) from None
+    except paramiko.BadHostKeyException:
+        client.close()
+        raise ProvisionError(
+            f"The host key of {target.host} changed since it was trusted. "
+            "Check that the host was not replaced, then remove the old entry and trust it again."
+        ) from None
     except paramiko.SSHException as exc:
         client.close()
+        if "not found in known_hosts" in str(exc):
+            raise ProvisionError(
+                f"The host key of {target.host} is not trusted yet. "
+                "Open Install for this host and click Trust this host."
+            ) from None
         raise ProvisionError(f"SSH connection to {target.host} failed: {exc}") from None
-    except OSError as exc:
-        client.close()
-        raise ProvisionError(f"Could not reach {target.host}:{target.port}: {exc}") from None
 
     return client
 

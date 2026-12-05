@@ -10,7 +10,9 @@ from psycopg.types.json import Jsonb
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from src.auth import get_current_client, revoke_host_tokens, ssh_keys
-from src.auth.provision import ProvisionError, collect_host, provision_or_rotate
+from src.auth.provision import (
+    ProvisionError, collect_host, host_key_status, provision_or_rotate, trust_host_key,
+)
 from src.db import get_connection
 from src.db.init_db import init_db
 from src.ingest import ingest_report
@@ -632,3 +634,41 @@ def _host_conflict_message(error: psycopg.errors.UniqueViolation) -> str:
     if "host_ip" in constraint: return "A host with this IP address is already registered."
 
     return "A host with this hostname or IP address is already registered."
+
+class HostKeyTrustInput(BaseModel):
+    fingerprint: Annotated[str, Field(min_length=1)]
+
+
+def _host_ssh_address(connection, host_id: int) -> tuple[str, int]:
+    row = connection.execute(
+        "SELECT host_ip, ssh_port FROM hosts WHERE host_id = %s", (host_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Host not found.")
+    return row["host_ip"], row["ssh_port"]
+
+
+# The key the host offers, and whether RootMap already trusts it. Plain `def` (blocking network I/O).
+@app.get("/api/hosts/{host_id}/host-key")
+def get_host_key(host_id: int) -> dict[str, str]:
+    with connect_to_database() as connection:
+        address, port = _host_ssh_address(connection, host_id)
+    try:
+        return host_key_status(address, port)
+    except ProvisionError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+
+
+# Trust the key the admin was shown. Admin only: this decides who RootMap will log in to.
+@app.post("/api/hosts/{host_id}/host-key")
+def trust_host(
+    host_id: int,
+    body: HostKeyTrustInput,
+    _: Annotated[int, Depends(require_admin)],
+) -> dict[str, str]:
+    with connect_to_database() as connection:
+        address, port = _host_ssh_address(connection, host_id)
+    try:
+        return trust_host_key(address, port, body.fingerprint)
+    except ProvisionError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
