@@ -3,23 +3,21 @@
 The report model covers the parts of the client's ``collector.py`` output that the
 backend uses.
 """
-import ipaddress
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, computed_field, field_validator
-
-Str255 = Annotated[str, StringConstraints(max_length=255)]   # matches VARCHAR(255) columns
-
 import hashlib
+import ipaddress
 from typing import Annotated, Literal
+
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     StringConstraints,
     computed_field,
+    field_validator,
 )
 
 CidrPrefix = Annotated[int, Field(ge=0, le=32)]
-
+Str255 = Annotated[str, StringConstraints(max_length=255)]  # matches VARCHAR(255) columns
 # Reports
 class IpAddress(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -46,10 +44,10 @@ class HostsFileEntry(BaseModel):
 class HostInfo(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
     host_id: str | None = None
-    hostname: Annotated[str, StringConstraints(min_length=1, max_length=253)]
+    hostname: Annotated[str, StringConstraints(min_length=1, max_length=253)] | None = None
     fqdn: str | None = None
-    os: str | None = None
-    os_version: str | None = None
+    os: Str255 | None = None
+    os_version: Str255 | None = None
     os_pretty: str | None = None
     kernel: str | None = None
     python_version: str | None = None
