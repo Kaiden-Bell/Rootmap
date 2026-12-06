@@ -594,7 +594,7 @@ function App() {
 
   if (screen === "login") {
     return (
-      <AuthLayout>
+      <AuthLayout key="login">
         <section className="panel auth-panel">
           <h1>Sign in</h1>
           <form onSubmit={handleLogin}>
@@ -621,7 +621,7 @@ function App() {
 
   if (screen === "change-password") {
     return (
-      <AuthLayout>
+      <AuthLayout key="change-password">
         <section className="panel auth-panel">
           <h1>Update password</h1>
           <form onSubmit={handlePasswordChange}>
