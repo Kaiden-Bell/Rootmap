@@ -499,7 +499,14 @@ function App() {
       });
       setHosts((currentHosts) =>
         currentHosts.map((currentHost) =>
-          currentHost.id === updatedHost.id ? updatedHost : currentHost,
+          currentHost.id === updatedHost.id
+            ? {
+                ...currentHost,
+                ...updatedHost,
+                connection_status:
+                  updatedHost.connection_status ?? currentHost.connection_status,
+              }
+            : currentHost,
         ),
       );
     } catch (error) {
@@ -528,7 +535,14 @@ function App() {
       });
       setHosts((currentHosts) =>
         currentHosts.map((currentHost) =>
-          currentHost.id === updatedHost.id ? updatedHost : currentHost,
+          currentHost.id === updatedHost.id
+            ? {
+                ...currentHost,
+                ...updatedHost,
+                connection_status:
+                  updatedHost.connection_status ?? currentHost.connection_status,
+              }
+            : currentHost,
         ),
       );
       const hostLabel = host.hostname ?? host.ip;
