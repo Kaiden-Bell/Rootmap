@@ -399,8 +399,7 @@ async def list_hosts() -> list[dict[str, int | str | bool | None]]:
         ).fetchall()
     return await hosts_with_connectivity([dict(row) for row in rows])
 
-# Every service on an enrolled host, each with what it depends on (targets may be on other hosts).
-# Stub services on discovered hosts appear only as dependency targets, never as rows.
+# Every service on an installed host, each with what it depends on (targets may be on other hosts).
 @app.get("/api/services")
 def list_services(_: Annotated[int, Depends(require_admin)]) -> list[dict[str, Any]]:
     with connect_to_database() as connection:
