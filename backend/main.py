@@ -4,7 +4,7 @@ import hmac
 import logging
 import secrets
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Any
 import psycopg
 from psycopg.types.json import Jsonb
 from fastapi import Depends, FastAPI, Header, HTTPException, status
@@ -398,6 +398,41 @@ async def list_hosts() -> list[dict[str, int | str | bool | None]]:
             f"SELECT {HOST_COLUMNS} FROM hosts WHERE NOT discovered ORDER BY host_id DESC"
         ).fetchall()
     return await hosts_with_connectivity([dict(row) for row in rows])
+
+# Every service on an installed host, each with what it depends on (targets may be on other hosts).
+@app.get("/api/services")
+def list_services(_: Annotated[int, Depends(require_admin)]) -> list[dict[str, Any]]:
+    with connect_to_database() as connection:
+        services = connection.execute(
+            """
+            SELECT s.service_id, s.service_name, s.service_type, s.service_port,
+                   s.bind_address, s.process_name, s.host_id,
+                   COALESCE(h.host_name, h.host_ip) AS host, s.last_seen_at
+            FROM services AS s
+            JOIN hosts AS h ON h.host_id = s.host_id
+            WHERE NOT h.discovered
+            ORDER BY host, s.service_name, s.service_id
+            """
+        ).fetchall()
+        dependencies = connection.execute(
+            """
+            SELECT dependency_id, source_service_id, target_service_id, target_service,
+                   target_host_id, target_host, COALESCE(target_is_discovered, FALSE)
+                   AS target_is_discovered, target_as_written, target_port, kind, protocol,
+                   observed, configured, last_seen_at
+            FROM dependency_graph
+            ORDER BY target_host, target_service, target_as_written, target_port
+            """
+        ).fetchall()
+
+    by_source: dict[int, list[dict[str, Any]]] = {}
+    for dependency in dependencies:
+        row = dict(dependency)
+        by_source.setdefault(row.pop("source_service_id"), []).append(row)
+    return [
+        {**service, "dependencies": by_source.get(service["service_id"], [])}
+        for service in services
+    ]
 
 # Receive a collector report from an authenticated host.
 # The host is taken from the token only, so a report can't name another host.
