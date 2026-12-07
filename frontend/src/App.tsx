@@ -477,12 +477,11 @@ function App() {
     }
   }
 
-  // Deactivate: revoke the host's token and keep it (and its data) on the dashboard.
-  // There is no reactivate; provisioning a token brings the host back.
-  async function handleDeactivateHost(host: Host) {
+  async function handleHostStatusChange(host: Host, isActive: boolean) {
     if (
+      host.is_active &&
       !window.confirm(
-        `Deactivate ${host.hostname ?? host.ip}? Its access token is revoked and its data is kept. Provision a token to bring it back.`,
+        `Deactivate ${host.hostname}? Its related data will be preserved, but its access token is revoked. Click Rotate token after reactivating.`,
       )
     ) {
       return;
@@ -496,7 +495,7 @@ function App() {
     try {
       const updatedHost = await apiRequest<Host>(`/hosts/${host.id}/status`, {
         method: "PATCH",
-        body: { is_active: false },
+        body: { is_active: isActive },
       });
       setHosts((currentHosts) =>
         currentHosts.map((currentHost) =>
@@ -514,7 +513,7 @@ function App() {
       setHostError(
         requestErrorMessage(
           error,
-          "Unable to deactivate host. Check the API connection.",
+          `Unable to ${isActive ? "reactivate" : "deactivate"} host. Check the API connection.`,
         ),
       );
     } finally {
@@ -549,9 +548,7 @@ function App() {
       const hostLabel = host.hostname ?? host.ip;
 
       setHostNotice(
-        host.is_active
-          ? `Token ${host.has_token ? "rotated" : "installed"} on ${hostLabel}.`
-          : `Token installed on ${hostLabel}; host reactivated.`,
+        `Token ${host.has_token ? "rotated" : "installed"} on ${hostLabel}.`,
       );
     } catch (error) {
       setHostError(
@@ -734,7 +731,7 @@ function App() {
                 setHostNotice(null);
               }}
               onRemoveHost={handleRemoveHost}
-              onDeactivateHost={handleDeactivateHost}
+              onHostStatusChange={handleHostStatusChange}
               onProvisionToken={handleProvisionToken}
               onCollect={handleCollect}
               onInstallHost={setInstallingHost}
@@ -1346,7 +1343,7 @@ function HostsPage({
   onRefresh,
   onEditHost,
   onRemoveHost,
-  onDeactivateHost,
+  onHostStatusChange,
   onProvisionToken,
   onCollect,
   onInstallHost,
@@ -1367,7 +1364,7 @@ function HostsPage({
   onRefresh: () => void;
   onEditHost: (host: Host) => void;
   onRemoveHost: (host: Host) => void;
-  onDeactivateHost: (host: Host) => void;
+  onHostStatusChange: (host: Host, isActive: boolean) => void;
   onProvisionToken: (host: Host) => void;
   onCollect: (host: Host) => void | Promise<void>;
   onInstallHost: (host: Host) => void;
@@ -1563,7 +1560,7 @@ function HostsPage({
             pendingAction={pendingAction}
             onEdit={onEditHost}
             onRemove={onRemoveHost}
-            onDeactivate={onDeactivateHost}
+            onSetStatus={onHostStatusChange}
             onProvisionToken={onProvisionToken}
             onCollect={collectAndRefreshServices}
             onRefresh={onRefresh}
@@ -2097,7 +2094,7 @@ export function HostTable({
   pendingAction = null,
   onEdit,
   onRemove,
-  onDeactivate,
+  onSetStatus,
   onProvisionToken,
   onCollect,
   onRefresh,
@@ -2109,7 +2106,7 @@ export function HostTable({
   pendingAction?: HostAction | null;
   onEdit?: (host: Host) => void;
   onRemove?: (host: Host) => void;
-  onDeactivate?: (host: Host) => void;
+  onSetStatus?: (host: Host, isActive: boolean) => void;
   onProvisionToken?: (host: Host) => void;
   onCollect?: (host: Host) => void | Promise<void>;
   onRefresh?: () => void;
@@ -2129,7 +2126,7 @@ export function HostTable({
             {!compact && <th>SSH port</th>}
             {!compact &&
               onEdit &&
-              (onRemove || onDeactivate || onProvisionToken || onCollect || onInstall) && (
+              (onRemove || onSetStatus || onProvisionToken || onCollect || onInstall) && (
                 <th>Actions</th>
               )}
           </tr>
@@ -2160,7 +2157,7 @@ export function HostTable({
                 {!compact && <td>{host.ssh_port}</td>}
                 {!compact &&
                   onEdit &&
-                  (onRemove || onDeactivate || onProvisionToken || onCollect || onInstall) && (
+                  (onRemove || onSetStatus || onProvisionToken || onCollect || onInstall) && (
                   <td>
                     <select
                       className="host-action-chip"
@@ -2185,8 +2182,8 @@ export function HostTable({
                           case "install":
                             onInstall?.(host);
                             break;
-                          case "deactivate":
-                            onDeactivate?.(host);
+                          case "status":
+                            onSetStatus?.(host, !host.is_active);
                             break;
                           case "remove":
                             onRemove?.(host);
@@ -2198,7 +2195,7 @@ export function HostTable({
                       <option value="edit">Edit</option>
                       {onInstall && <option value="install">Install</option>}
                       {onProvisionToken && (
-                        <option value="provision-token">
+                        <option value="provision-token" disabled={!host.is_active}>
                           {host.has_token ? "Rotate token" : "Provision token"}
                         </option>
                       )}
@@ -2211,8 +2208,10 @@ export function HostTable({
                           Collect now
                         </option>
                       )}
-                      {onDeactivate && host.is_active && (
-                        <option value="deactivate">Deactivate</option>
+                      {onSetStatus && (
+                        <option value="status">
+                          {host.is_active ? "Deactivate" : "Reactivate"}
+                        </option>
                       )}
                       {onRemove && <option value="remove">Remove host</option>}
                     </select>

@@ -217,23 +217,22 @@ def test_deactivating_host_preserves_related_services(db):
         (host_id,),
     ).fetchone()["total"] == 1
 
-def test_status_endpoint_does_not_reactivate(db):
+def test_deactivated_host_can_be_reactivated(db):
     host_id = add_host(db)
     db.commit()
 
     with TestClient(app) as client:
-        client.patch(f"/api/hosts/{host_id}/status", json={"is_active": False})
+        client.patch(
+            f"/api/hosts/{host_id}/status",
+            json={"is_active": False},
+        )
         response = client.patch(
             f"/api/hosts/{host_id}/status",
             json={"is_active": True},
         )
 
-    # Reactivating is done by provisioning a token, not by flipping the flag.
-    assert response.status_code == 400
-    assert "Provision a token" in response.json()["detail"]
-    assert db.execute(
-        "SELECT is_active FROM hosts WHERE host_id = %s", (host_id,)
-    ).fetchone()["is_active"] is False
+    assert response.status_code == 200
+    assert response.json()["is_active"] is True
 
 def _edit_body(ssh_username="root", ip="10.0.0.1"):
     return {"ssh_username": ssh_username, "ip": ip}
@@ -245,7 +244,9 @@ def test_deactivating_host_revokes_its_tokens(db):
 
     with TestClient(app) as client:
         client.patch(f"/api/hosts/{host_id}/status", json={"is_active": False})
+        client.patch(f"/api/hosts/{host_id}/status", json={"is_active": True})
 
+    # Reactivating must not bring the old token back.
     assert authenticate(db, token) is None
     assert db.execute(
         "SELECT bool_and(is_revoked) AS all_revoked FROM host_tokens WHERE host_id = %s",

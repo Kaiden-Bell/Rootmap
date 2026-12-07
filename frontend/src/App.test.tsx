@@ -20,7 +20,7 @@ afterEach(() => {
 
 type Host = ComponentProps<typeof HostTable>["hosts"][number];
 type Service = ComponentProps<typeof ServiceTable>["services"][number];
-type HostActionOption = "edit" | "install" | "provision-token" | "collect" | "deactivate" | "remove";
+type HostActionOption = "edit" | "install" | "provision-token" | "collect" | "status" | "remove";
 
 async function chooseHostAction(
   user: ReturnType<typeof userEvent.setup>,
@@ -188,7 +188,7 @@ describe("HostTable", () => {
     const provisionedHost = { ...webHost, has_token: true };
     const onEdit = vi.fn();
     const onRemove = vi.fn();
-    const onDeactivate = vi.fn();
+    const onSetStatus = vi.fn();
     const onProvisionToken = vi.fn();
     const onCollect = vi.fn();
     const onInstall = vi.fn();
@@ -197,7 +197,7 @@ describe("HostTable", () => {
         hosts={[provisionedHost]}
         onEdit={onEdit}
         onRemove={onRemove}
-        onDeactivate={onDeactivate}
+        onSetStatus={onSetStatus}
         onProvisionToken={onProvisionToken}
         onCollect={onCollect}
         onInstall={onInstall}
@@ -208,34 +208,15 @@ describe("HostTable", () => {
     await chooseHostAction(user, "web-01", "install");
     await chooseHostAction(user, "web-01", "provision-token");
     await chooseHostAction(user, "web-01", "collect");
-    await chooseHostAction(user, "web-01", "deactivate");
+    await chooseHostAction(user, "web-01", "status");
     await chooseHostAction(user, "web-01", "remove");
 
     expect(onEdit).toHaveBeenCalledWith(provisionedHost);
     expect(onProvisionToken).toHaveBeenCalledWith(provisionedHost);
     expect(onInstall).toHaveBeenCalledWith(provisionedHost);
     expect(onCollect).toHaveBeenCalledWith(provisionedHost);
-    expect(onDeactivate).toHaveBeenCalledWith(provisionedHost);
+    expect(onSetStatus).toHaveBeenCalledWith(provisionedHost, false);
     expect(onRemove).toHaveBeenCalledWith(provisionedHost);
-  });
-
-  it("offers no reactivate for an inactive host, only provisioning", () => {
-    const inactiveHost = { ...webHost, is_active: false, has_token: false };
-    render(
-      <HostTable
-        hosts={[inactiveHost]}
-        onEdit={vi.fn()}
-        onDeactivate={vi.fn()}
-        onProvisionToken={vi.fn()}
-      />,
-    );
-
-    const actions = screen.getByRole("combobox", { name: "Host actions for web-01" });
-    expect(actions.querySelector('option[value="deactivate"]')).toBeNull();
-    expect(screen.queryByRole("option", { name: "Reactivate" })).toBeNull();
-    const provision = actions.querySelector<HTMLOptionElement>('option[value="provision-token"]');
-    expect(provision?.textContent).toBe("Provision token");
-    expect(provision?.disabled).toBe(false);
   });
 });
 

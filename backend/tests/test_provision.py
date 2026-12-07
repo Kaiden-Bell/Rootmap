@@ -315,35 +315,8 @@ def test_grant_refuses_when_an_active_token_exists(db, fake_ssh, server_key):
         grant(db, host_id, server_key)
 
 @pytest.mark.db
-def test_grant_reactivates_a_deactivated_host(db, fake_ssh, server_key):
+def test_inactive_host_is_refused(db, fake_ssh, server_key):
     host_id = add_host(db, active=False)
-
-    grant(db, host_id, server_key)
-
-    assert db.execute(
-        "SELECT is_active FROM hosts WHERE host_id = %s", (host_id,)
-    ).fetchone()["is_active"] is True
-    assert token_count(db, host_id) == 1
-
-@pytest.mark.db
-def test_failed_grant_leaves_a_deactivated_host_inactive(db, fake_ssh, server_key):
-    host_id = add_host(db, active=False)
-    fake_ssh.fail_key_login = True
-
-    with pytest.raises(ProvisionError):
-        grant(db, host_id, server_key)
-
-    assert db.execute(
-        "SELECT is_active FROM hosts WHERE host_id = %s", (host_id,)
-    ).fetchone()["is_active"] is False
-
-@pytest.mark.db
-def test_discovered_host_is_refused(db, fake_ssh, server_key):
-    host_id = db.execute(
-        "INSERT INTO hosts (host_ip, discovered, is_active) VALUES ('10.0.0.9', TRUE, FALSE) "
-        "RETURNING host_id"
-    ).fetchone()["host_id"]
-    db.commit()
 
     with pytest.raises(ProvisionError, match="inactive"):
         grant(db, host_id, server_key)
