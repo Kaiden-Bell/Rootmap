@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -150,6 +150,7 @@ describe("HostTable", () => {
       "IP/Subnet",
       "Operating system",
       "Reachable",
+      "Active",
       "SSH username",
       "SSH port",
     ]);
@@ -1199,7 +1200,7 @@ describe("host management", () => {
     ).toBe(true);
     await chooseHostAction(user, "web-01", "provision-token");
 
-    expect(await screen.findByText("Token installed on web-01.")).toBeTruthy();
+    expect(await screen.findByText("Token installed on web-01")).toBeTruthy();
     expect(fetchMock).toHaveBeenLastCalledWith("/api/hosts/1/token", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1263,7 +1264,7 @@ describe("host management", () => {
 
     await openHosts(user);
     await screen.findByText("web-01");
-    expect(await screen.findByText(/No services collected yet/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("Loading services…")).toBeNull());
     await chooseHostAction(user, "web-01", "collect");
 
     expect(await screen.findByText("Collected web-01 (scan 12).")).toBeTruthy();

@@ -12,9 +12,9 @@ pytestmark = pytest.mark.db
 
 @pytest.fixture(autouse=True)
 def no_real_ssh_probes(monkeypatch):
-    async def offline(_ip, _port):
+    async def offline(_ip, _port, _user):
         return "offline"
-    monkeypatch.setattr("main.ssh_port_status", offline)
+    monkeypatch.setattr("main.ssh_connection_status", offline)
 
 def add_host(conn, name="web01", ip="10.0.0.1"):
     return conn.execute(
@@ -31,10 +31,10 @@ def test_host_list_includes_current_ssh_connectivity(db, monkeypatch):
     add_host(db)
     db.commit()
 
-    async def online(_ip, _port):
+    async def online(_ip, _port, _user):
         return "online"
 
-    monkeypatch.setattr("main.ssh_port_status", online)
+    monkeypatch.setattr("main.ssh_connection_status", online)
 
     with TestClient(app) as client:
         response = client.get("/api/hosts")
