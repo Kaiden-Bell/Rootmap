@@ -250,11 +250,16 @@ def _install_token(client: paramiko.SSHClient, token: str, spec: InstallSpec) ->
     if remote_hash != hashlib.sha256(token.encode("utf-8")).hexdigest():
         raise ProvisionError("Token on host does not match the one issued.")
 
-def _host_for_provisioning(connection, host_id: int) -> dict:
-    """Look up an active host's address, SSH port and SSH user, or raise ProvisionError."""
+def _host_for_provisioning(connection, host_id: int, *, allow_inactive: bool = False) -> dict:
+    """Look up an enrolled host's address, SSH port and SSH user, or raise ProvisionError.
+
+    Only a grant passes ``allow_inactive``: granting a token is how a deactivated
+    host comes back.
+    """
     row = connection.execute(
-        "SELECT host_ip, ssh_port, ssh_username FROM hosts WHERE host_id = %s AND is_active",
-        (host_id,),
+        "SELECT host_ip, ssh_port, ssh_username FROM hosts "
+        "WHERE host_id = %s AND NOT discovered AND (is_active OR %s)",
+        (host_id, allow_inactive),
     ).fetchone()
     if row is None:
         raise ProvisionError(f"Host {host_id} does not exist or is inactive.")
@@ -278,12 +283,13 @@ def _server_key_target(connection, host_id: int, server_key: paramiko.PKey | Non
     return host, target
 
 def provision_host(connection, host_id: int, *, ssh_user: str = "root", spec: InstallSpec = InstallSpec(), server_key: paramiko.PKey | None = None) -> None:
-    """First-time setup: install a token on a host that has none yet.
+    """Install a token on a host that has none: first-time setup, or bringing back a
+    deactivated host (which reactivates it).
 
     The RootMap key must already be in ``ssh_user`` authorized_keys on the host.
     """
-    # 1. The host must exist, be active, and not have a token already.
-    host = _host_for_provisioning(connection, host_id)
+    # 1. The host must exist and not have a token already.
+    host = _host_for_provisioning(connection, host_id, allow_inactive=True)
     if _has_active_token(connection, host_id):
         raise ProvisionError(f"Host {host_id} already has an active token. Use rotate instead.")
     target = SSHTarget(host["host_ip"], host["ssh_port"], ssh_user, pkey=_load_server_key(server_key))
@@ -306,8 +312,12 @@ def provision_host(connection, host_id: int, *, ssh_user: str = "root", spec: In
         finally:
             client.close()
 
-        # 5. Remember which account the key logs in as, for rotate and collect.
-        connection.execute("UPDATE hosts SET ssh_username = %s WHERE host_id = %s", (ssh_user, host_id))
+        # 5. Remember which account the key logs in as, for rotate and collect,
+        #    and mark the host active (a deactivated host comes back here).
+        connection.execute(
+            "UPDATE hosts SET ssh_username = %s, is_active = TRUE WHERE host_id = %s",
+            (ssh_user, host_id),
+        )
     except Exception:
         connection.rollback()
         raise

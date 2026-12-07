@@ -589,22 +589,27 @@ async def delete_host(
     return {"message": "Host removed."}
 
 
-# Activate or deactivate a host. Deactivating revokes its tokens, so turning it
-# back on doesn't revive the old token; click "Rotate token" to issue a new one.
+# Deactivate a host: revoke its tokens and keep its row and data. There is no
+# reactivate here; provisioning a token (POST /api/hosts/{id}/token) brings it back.
 @app.patch("/api/hosts/{host_id}/status")
 async def update_host_status(host_id: int, host_status: HostStatusInput) -> dict[str, int | str | bool | None]:
+    if host_status.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provision a token to reactivate a host.",
+        )
     with connect_to_database() as connection:
         row = connection.execute(
             f"""
             UPDATE hosts
-            SET is_active = %s
+            SET is_active = FALSE
             WHERE host_id = %s
             RETURNING {HOST_COLUMNS}
             """,
-            (host_status.is_active, host_id),
+            (host_id,),
         ).fetchone()
 
-        if row is not None and not host_status.is_active:
+        if row is not None:
             revoke_host_tokens(connection, host_id)
             row = connection.execute(
                 f"SELECT {HOST_COLUMNS} FROM hosts WHERE host_id = %s", (host_id,)
