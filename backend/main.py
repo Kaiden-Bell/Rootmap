@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import logging
 import secrets
+import paramiko
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 import psycopg
@@ -145,16 +146,42 @@ class HostStatusInput(BaseModel):
     is_active: bool
 
 
-async def ssh_port_status(host_ip: str, ssh_port: int) -> str:
+# async def ssh_port_status(host_ip: str, ssh_port: int) -> str:
+#     try:
+#         _, writer = await asyncio.wait_for(
+#             asyncio.open_connection(host_ip, ssh_port), timeout=1
+#         )
+#         writer.close()
+#         await writer.wait_closed()
+#         return "online"
+#     except (OSError, TimeoutError):
+#         return "offline"
+
+def _connect_sync(host_ip: str, ssh_port: int, ssh_username: str) -> str:
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     try:
-        _, writer = await asyncio.wait_for(
-            asyncio.open_connection(host_ip, ssh_port), timeout=1
+        path = str(ssh_keys.server_key_path())
+        client.connect(
+            hostname=host_ip,
+            port=ssh_port,
+            username=ssh_username,
+            key_filename=path,
+            look_for_keys=False,
+            allow_agent=False,
+            timeout=5,
+            banner_timeout=5,
+            auth_timeout=5,
         )
-        writer.close()
-        await writer.wait_closed()
         return "online"
-    except (OSError, TimeoutError):
+    except Exception:
         return "offline"
+    finally:
+        client.close()
+
+
+async def ssh_connection_status(host_ip: str, ssh_port: int, ssh_username: str) -> str:
+    return await asyncio.to_thread(_connect_sync, host_ip, ssh_port, ssh_username)
 
 
 async def hosts_with_connectivity(
@@ -164,13 +191,14 @@ async def hosts_with_connectivity(
         host: dict[str, int | str | bool | None],
     ) -> dict[str, int | str | bool | None]:
         async with app.state.connectivity_semaphore:
-            connection_status = await ssh_port_status(
-                str(host["ip"]), int(host["ssh_port"])
+            connection_status = await ssh_connection_status(
+                str(host["ip"]),
+                int(host["ssh_port"]),
+                str(host["ssh_username"]),  # Changed from int() to str()
             )
         return {**host, "connection_status": connection_status}
 
     return list(await asyncio.gather(*(check_host(host) for host in hosts)))
-
 
 # Check if API is running
 @app.get("/")

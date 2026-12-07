@@ -869,6 +869,16 @@ tbody tr:last-child td {
   color: #ad4d4d;
 }
 
+.status-badge.is-active {
+  background: #e7f5ec;
+  color: #25804d;
+}
+
+.status-badge.is-inactive {
+  background: #faeded;
+  color: #ad4d4d;
+}
+
 .status-dot {
   display: inline-block;
   width: 5px;
@@ -878,6 +888,10 @@ tbody tr:last-child td {
 }
 
 .is-offline .status-dot {
+  background: #cc6565;
+}
+
+.is-inactive .status-dot {
   background: #cc6565;
 }
 
@@ -1392,6 +1406,16 @@ tbody tr:last-child td {
 }
 
 :root[data-theme="dark"] .status-badge.is-offline {
+  background: #432a2a;
+  color: #f0b5b5;
+}
+
+:root[data-theme="dark"] .status-badge.is-active {
+  background: #203c2e;
+  color: #a9dbb8;
+}
+
+:root[data-theme="dark"] .status-badge.is-inactive {
   background: #432a2a;
   color: #f0b5b5;
 }

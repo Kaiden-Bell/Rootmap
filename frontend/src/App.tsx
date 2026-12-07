@@ -548,7 +548,7 @@ function App() {
       const hostLabel = host.hostname ?? host.ip;
 
       setHostNotice(
-        `Token ${host.has_token ? "rotated" : "installed"} on ${hostLabel}.`,
+        `Token ${host.has_token ? "rotated" : "installed"} on ${hostLabel}`,
       );
     } catch (error) {
       setHostError(
@@ -574,16 +574,18 @@ function App() {
       const result = await apiRequest<CollectResult>(`/hosts/${host.id}/collect`, {
         method: "POST",
       });
+      const hostLabel = host.hostname ?? host.ip;
       setHostNotice(
         result.scan_id === null
-          ? `Collected ${host.hostname}.`
-          : `Collected ${host.hostname} (scan ${result.scan_id}).`,
+          ? `Collected ${hostLabel}.`
+          : `Collected ${hostLabel} (scan ${result.scan_id}).`,
       );
     } catch (error) {
+      const hostLabel = host.hostname ?? host.ip;
       setHostError(
         requestErrorMessage(
           error,
-          `Unable to collect from ${host.hostname}. Check the API connection.`,
+          `Unable to collect from ${hostLabel}. Check the API connection.`,
         ),
       );
     } finally {
@@ -681,9 +683,9 @@ function App() {
       <div className="main-area">
         <header className="topbar">
           <div className="account-menu">
-            <span className="account-avatar" aria-hidden="true">
+            {/* <span className="account-avatar" aria-hidden="true">
               {username.charAt(0).toUpperCase()}
-            </span>
+            </span> */}
             <span>{username}</span>
             <button
               className="sign-out-button"
@@ -1664,7 +1666,7 @@ function HostsPage({
         ) : services.length > 0 ? (
           <ServiceTable services={services} />
         ) : (
-          <p className="empty-state">No services collected yet. Run a collection on a host.</p>
+          <p className="empty-state"></p>
         )}
       </section>
     </>
@@ -2121,7 +2123,7 @@ function OutlinePage({
               </thead>
             </table>
           </div>
-          <p className="empty-state">No collection runs yet.</p>
+          <p className="empty-state"></p>
         </section>
       )}
       {layout === "dependency-graph" && (
@@ -2183,6 +2185,7 @@ export function HostTable({
             <th>IP/Subnet</th>
             <th>Operating system</th>
             <th>Reachable</th>
+            <th>Active</th>
             {!compact && <th>SSH username</th>}
             {!compact && <th>SSH port</th>}
             {!compact &&
@@ -2212,6 +2215,16 @@ export function HostTable({
                   >
                     <span className="status-dot" />
                     {statusLabel}
+                  </span>
+                </td>
+                <td>
+                  <span
+                    className={`status-badge is-${host.is_active ? "active" : "inactive"}`}
+                    role="status"
+                    aria-label={host.is_active ? "Active" : "Inactive"}
+                  >
+                    <span className="status-dot" />
+                    {host.is_active ? "Yes" : "No"}
                   </span>
                 </td>
                 {!compact && <td>{host.ssh_username}</td>}
@@ -2263,7 +2276,7 @@ export function HostTable({
                       {onCollect && (
                         <option
                           value="collect"
-                          disabled={!host.is_active || !host.has_token}
+                          disabled={!host.has_token || !host.is_active}
                           title={host.has_token ? undefined : "Provision a token first"}
                         >
                           Collect now
