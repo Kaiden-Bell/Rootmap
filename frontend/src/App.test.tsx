@@ -279,7 +279,10 @@ describe("ServiceTable", () => {
 });
 
 describe("host management", () => {
-  async function signIn(user: ReturnType<typeof userEvent.setup>) {
+  async function signIn(
+    user: ReturnType<typeof userEvent.setup>,
+    dashboardServices: Service[] = [],
+  ) {
     expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
     expect(screen.queryByText(/Sign in to review your infrastructure/i)).toBeNull();
     expect(screen.queryByText(/infrastructure data stays on this device/i)).toBeNull();
@@ -288,6 +291,20 @@ describe("host management", () => {
     expect(screen.queryByText("Locally hosted · Evidence backed")).toBeNull();
     await user.type(screen.getByLabelText("Username"), "admin");
     await user.type(screen.getByLabelText("Password"), "password");
+    const fetchMock = globalThis.fetch;
+    let dashboardServicesLoaded = false;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!dashboardServicesLoaded && input === "/api/services") {
+        dashboardServicesLoaded = true;
+        return Promise.resolve(
+          new Response(JSON.stringify(dashboardServices), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      return fetchMock(input, init);
+    });
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     await screen.findByRole("heading", { name: "Dashboard" });
     expect(screen.queryByText(/local head node/i)).toBeNull();
@@ -433,7 +450,7 @@ describe("host management", () => {
     expect(fetchMock.mock.calls[3][0]).toBe("/api/hosts");
   });
 
-  it("shows dashboard placeholders without redundant page metadata", async () => {
+  it("shows dashboard summary data without redundant page metadata", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
@@ -444,9 +461,13 @@ describe("host management", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
-    await signIn(user);
+    await signIn(user, [webAppService]);
 
     expect(screen.queryByRole("button", { name: "Manage hosts" })).toBeNull();
+    expect(await screen.findByText(new Date("2026-12-05T10:00:00Z").toLocaleDateString())).toBeTruthy();
+    expect((await screen.findByText("Discovered services")).nextElementSibling?.textContent).toBe("1");
+    expect(screen.getByText("Dependencies").nextElementSibling?.textContent).toBe("3");
+    expect(screen.queryByText("Across monitored hosts")).toBeNull();
     expect(screen.getByText("Discovered services")).toBeTruthy();
     expect(screen.getByText("Dependencies")).toBeTruthy();
     expect(screen.getByText("Last collection")).toBeTruthy();
