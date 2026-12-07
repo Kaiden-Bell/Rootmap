@@ -1298,10 +1298,12 @@ function Dashboard({
         <article className="panel summary-card">
           <span className="summary-label">Discovered services</span>
           <strong>{isLoadingServices || services === null ? "—" : services.length}</strong>
+          <span className="muted"></span>
         </article>
         <article className="panel summary-card">
           <span className="summary-label">Dependencies</span>
           <strong>{isLoadingServices || dependencyCount === undefined ? "—" : dependencyCount}</strong>
+          <span className="muted"></span>
         </article>
         <article className="panel summary-card">
           <span className="summary-label">Last collection</span>
