@@ -20,7 +20,7 @@ afterEach(() => {
 
 type Host = ComponentProps<typeof HostTable>["hosts"][number];
 type Service = ComponentProps<typeof ServiceTable>["services"][number];
-type HostActionOption = "edit" | "install" | "provision-token" | "collect" | "status" | "remove";
+type HostActionOption = "edit" | "install" | "provision-token" | "collect" | "deactivate" | "remove";
 
 async function chooseHostAction(
   user: ReturnType<typeof userEvent.setup>,
