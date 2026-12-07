@@ -699,6 +699,7 @@ function App() {
         <main className="content">
           {activePage === "dashboard" && (
             <Dashboard
+              accessToken={accessToken}
               hosts={hosts}
               hostError={hostError}
               isLoadingHosts={isLoadingHosts}
@@ -1217,19 +1218,62 @@ function NetworkMark(props: SVGProps<SVGSVGElement>) {
 }
 
 function Dashboard({
+  accessToken,
   hosts,
   hostError,
   isLoadingHosts,
   onOpenHosts,
 }: {
+  accessToken: string;
   hosts: Host[];
   hostError: string | null;
   isLoadingHosts: boolean;
   onOpenHosts: () => void;
 }) {
+  const [services, setServices] = useState<Service[] | null>(null);
+  const [isLoadingServices, setIsLoadingServices] = useState(true);
+  const [servicesError, setServicesError] = useState<string | null>(null);
   const onlineHosts = hosts.filter((host) => host.connection_status === "online").length;
   const offlineHosts = hosts.filter((host) => host.connection_status === "offline").length;
   const uncheckedHosts = hosts.length - onlineHosts - offlineHosts;
+
+  useEffect(() => {
+    if (isLoadingHosts) return;
+    let isCurrent = true;
+
+    async function loadServices() {
+      setIsLoadingServices(true);
+      setServicesError(null);
+      try {
+        const loadedServices = await apiRequest<Service[]>("/services", { accessToken });
+        if (isCurrent) setServices(loadedServices);
+      } catch (error) {
+        if (isCurrent) {
+          setServicesError(
+            requestErrorMessage(error, "Unable to load services. Check the API connection."),
+          );
+        }
+      } finally {
+        if (isCurrent) setIsLoadingServices(false);
+      }
+    }
+
+    void loadServices();
+    return () => {
+      isCurrent = false;
+    };
+  }, [accessToken, isLoadingHosts]);
+
+  const dependencyCount = services?.reduce(
+    (total, service) => total + service.dependencies.length,
+    0,
+  );
+  const lastCollection = services?.reduce<string | null>((latest, service) => {
+    if (!latest || Date.parse(service.last_seen_at) > Date.parse(latest)) {
+      return service.last_seen_at;
+    }
+    return latest;
+  }, null) ?? null;
 
   return (
     <>
@@ -1240,6 +1284,7 @@ function Dashboard({
       </div>
 
       {hostError && <p className="form-message error" role="alert">{hostError}</p>}
+      {servicesError && <p className="form-message error" role="alert">{servicesError}</p>}
       <section className="summary-grid" aria-label="Host summary">
         <article className="panel summary-card">
           <span className="summary-label">Online hosts</span>
@@ -1250,17 +1295,33 @@ function Dashboard({
               : `${onlineHosts} online · ${offlineHosts} offline${uncheckedHosts ? ` · ${uncheckedHosts} unchecked` : ""}`}
           </span>
         </article>
-        <article className="panel summary-card is-placeholder">
+        <article className="panel summary-card">
           <span className="summary-label">Discovered services</span>
-          <strong>—</strong>
+          <strong>{isLoadingServices || services === null ? "—" : services.length}</strong>
         </article>
-        <article className="panel summary-card is-placeholder">
+        <article className="panel summary-card">
           <span className="summary-label">Dependencies</span>
-          <strong>—</strong>
+          <strong>{isLoadingServices || dependencyCount === undefined ? "—" : dependencyCount}</strong>
         </article>
-        <article className="panel summary-card is-placeholder">
+        <article className="panel summary-card">
           <span className="summary-label">Last collection</span>
-          <strong>—</strong>
+          <strong>
+            {isLoadingServices || services === null
+              ? "—"
+              : lastCollection
+                ? new Date(lastCollection).toLocaleDateString()
+                : "Never"}
+          </strong>
+          <span className="muted">
+            {lastCollection && !isLoadingServices
+              ? new Date(lastCollection).toLocaleTimeString([], {
+                  hour: "numeric",
+                  minute: "2-digit",
+                })
+              : services === null
+                ? ""
+                : "No collection runs yet"}
+          </span>
         </article>
       </section>
 
